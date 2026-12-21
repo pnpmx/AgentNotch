@@ -3,9 +3,9 @@
 [![CI](https://github.com/pnpmx/AgentNotch/actions/workflows/ci.yml/badge.svg)](https://github.com/pnpmx/AgentNotch/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Experimental native macOS notch panel for Codex and Claude Code: usage limits,
-alerts when an agent finishes or needs you, default model and effort, and local
-push-to-talk dictation using Apple's SpeechAnalyzer.
+Experimental native macOS notch and dashboard for Codex and Claude Code: live
+conversations, approvals, usage limits and local push-to-talk dictation. Start
+Claude or Codex chats immediately, optionally attach a project, and follow replies and tool activity.
 
 Windows and Linux: see [AgentNotch for Windows and Linux](https://github.com/pnpmx/AgentNotch-Windows).
 Website: [agentnotch.vercel.app](https://agentnotch.vercel.app).
@@ -100,7 +100,100 @@ Open the panel and use the gear for settings.
   contextual strings, best effort), optional Enter after pasting, filler-word
   removal, and a history of recent dictations to copy again.
 
-The panel accepts keyboard input only while settings are open.
+The panel accepts keyboard input while settings or a question are open. Typing
+an answer in the notch does not engage Space-to-Speak.
+
+## Agent workspace (0.9)
+
+Use **Open dashboard** in the menu bar or the expand icon in the notch.
+Choose **New conversation** (or **Cmd+N**) to start chatting immediately. The
+adjacent menu lets you choose Claude or Codex. **Attach project** is optional:
+general chats get their own private working folder. Attach or change a project
+before sending the first message. After a conversation starts, **New project
+chat…** creates a separate chat, keeping the existing conversation intact.
+Type a message and press **Send** or **Cmd+Return**. Replies stream into the
+conversation; tool activity can be expanded. **Stop** interrupts the active turn.
+Permission requests have **Allow once** and **Deny** controls. The workspace
+supports agent questions with choices or a written answer.
+
+Chats and unsent drafts are saved locally. Reopening a chat resumes its agent
+session. Under **From terminal**, **Branch into workspace** creates a separate
+conversation with the terminal session’s context; it does not attach to or take
+over that terminal. The imported display starts with the latest exchange, while
+the agent retains its earlier context. Both interfaces still share the project
+files. Project selection and sending a message are explicit actions.
+
+The agents must already be installed and signed in on this Mac. No extra API
+key is needed for accounts supported by the installed CLIs. Agent requests use
+their configured service and account. Codex uses its local
+[app-server interface](https://learn.chatgpt.com/docs/app-server); Claude uses
+its bidirectional [agent interface](https://code.claude.com/docs/en/agent-sdk/permissions).
+Workspace controls are currently in English. There is no embedded terminal
+emulator, and unsupported agent interactions return an error rather than an
+approval. Agent configuration and administrator policies continue to apply.
+
+The native vector rover companion in the dashboard greets you silently on click
+and responds to hover and agent state without an idle timer.
+Turn it off with **Robot companion**, or disable its motion with **Animated
+effects**; it also respects Reduce Motion. **Event sounds** default to off. Completion cues
+use a completed-turn timestamp; routine status-line
+refreshes cannot replay them. Existing users can toggle sounds in settings.
+
+### Walking agents in the notch (0.9.3)
+
+Little robots walk inside the existing notch wings: blue for Codex on the left,
+orange for Claude on the right. Usage fits on one line above them, keeping the
+original compact height. Each running terminal agent and active workspace conversation
+gets its own robot. Terminal identity comes from its process and tab; workspace
+threads are matched to hook records so the same agent is not counted twice.
+
+Working agents roll along their wing. A robot stops with **!** for a request or
+**✓** for a completed turn. Click it to open the matching approval, session result
+or workspace conversation. Reading one agent's alert does not clear other agents'
+alerts, and a new turn takes precedence over an old notification. Agents without
+status hooks still have a robot; detailed states require the connected controls.
+
+Each wing scrolls horizontally when needed instead of dropping agents, with
+requests first so they remain easy to reach. Turning off
+**Animated effects** or enabling Reduce Motion keeps robots and their signs still
+and visible. The animation itself never produces sound.
+
+### Terminal approvals
+
+Press **Connect terminal controls** in dashboard settings (or **Connect agent controls** in
+notch settings), then start new agent sessions. This adds synchronous request
+hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, saving backups and
+preserving other hook handlers and permission settings. In Codex, open `/hooks`
+and review/trust the AgentNotch handlers before they can run. Managed policies
+may disable user hooks. Existing notification/status integrations remain useful
+for session tracking; enable agent alerts separately if needed.
+
+- **Claude Code and Codex approvals:** inspect the project, session, tool and
+  full arguments, then **Allow once**, **Deny**, or continue **In terminal**.
+  Edit replacements, proposed file contents and Codex patches have color-coded
+  previews. Replacements are fragments from the request, not whole-file diffs.
+- **Claude Code questions:** choose one or multiple options, or type a custom
+  answer. All questions must be answered before submission. For terminal-hook sessions, Codex's interactive questions and plan-mode dialogs
+  continue in their agent interface; workspace chats answer questions directly.
+- Every invocation has its own identity and deadline. Multiple sessions queue
+  independently; an expired click cannot answer a later request. Pending requests
+  expire after two minutes and return to the agent's normal prompt. Closing the
+  notch leaves requests pending; **In terminal** hands them back immediately.
+- Inputs are kept in memory over an owner-only local socket. Large inputs can be
+  denied or handed back, but cannot be approved from an incomplete preview. If
+  AgentNotch is closed, its hook exits without making a decision. Existing agent
+  permission rules still apply.
+
+The integration follows the agents' documented interfaces:
+[Claude Code hooks](https://code.claude.com/docs/en/hooks) and
+[Codex hooks](https://learn.chatgpt.com/docs/hooks). Protocol tests use synthetic
+requests; particular agent versions, extensions and policies can affect coverage.
+
+To render synthetic interface previews without connecting agents:
+
+```sh
+swift run -c release AgentNotch --render-interface-previews /tmp/agentnotch-previews
+```
 
 ## Sessions, live activity and Wrapped (0.5)
 
@@ -109,8 +202,8 @@ The panel accepts keyboard input only while settings are open.
   `PreToolUse` hooks; only short descriptions such as a file name are kept).
   Open a session for its last response, **Copy response**, and **Continue in
   Codex/Claude**, which copies a handoff prompt for the other agent.
-- The notch glows while agents work, breathes while one waits for you and
-  flashes with a trackpad tap when one finishes.
+- The notch's blue and orange robots show each agent's activity and pending
+  attention. Completion alerts can also give a single trackpad tap.
 - **Drop files on the notch** to paste their paths where you are typing.
 - Finished alerts show cost, time and lines changed; limits show a countdown
   near 100% and announce when they are available again.

@@ -6,8 +6,14 @@ import Foundation
 /// server daemon, or the one AgentNotch starts for usage) have no terminal
 /// and are not counted.
 struct AgentPresence: Equatable, Sendable {
+    struct Instance: Equatable, Sendable {
+        let pid: Int32
+        let source: String
+        let tty: String?
+    }
     var claude = 0
     var codex = 0
+    var instances: [Instance] = []
 
     var isEmpty: Bool { claude == 0 && codex == 0 }
 
@@ -29,12 +35,12 @@ struct AgentPresence: Equatable, Sendable {
             let name = withUnsafeBytes(of: &command) { raw in
                 String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
             }
-            switch agent(named: name, pid: process.kp_proc.p_pid) {
-            case "claude": presence.claude += 1
-            case "codex": presence.codex += 1
-            default: break
-            }
+            guard let source = agent(named: name, pid: process.kp_proc.p_pid) else { continue }
+            if source == "claude" { presence.claude += 1 } else { presence.codex += 1 }
+            let tty = devname(device, S_IFCHR).map { "/dev/" + String(cString: $0) }
+            presence.instances.append(Instance(pid: process.kp_proc.p_pid, source: source, tty: tty))
         }
+        presence.instances.sort { $0.pid < $1.pid }
         return presence
     }
 

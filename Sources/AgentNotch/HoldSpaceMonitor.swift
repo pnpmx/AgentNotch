@@ -136,6 +136,9 @@ final class HoldSpaceMonitor {
             return .passUnretained(event)
         }
         if event.getIntegerValueField(.eventSourceUserData) == eventMarker { return .passUnretained(event) }
+        // A non-activating notch can own the text field while Terminal remains
+        // frontmost. Ordinary spaces there belong to the answer, not dictation.
+        if NSApp.keyWindow is NotchPanel { cancelPress(); return .passUnretained(event) }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
         // Complete an accepted press even when the destination has changed.
         if type == .keyUp, key == 49, press.state != .idle {

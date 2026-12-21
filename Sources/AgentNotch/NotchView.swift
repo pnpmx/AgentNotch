@@ -25,7 +25,6 @@ struct NotchView: View {
             UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22)
                 .fill(.black)
         )
-        .overlay(NotchGlow(presence: model.presence, sessions: model.sessions, state: model.overallState))
         .overlay {
             if model.dropTargeted {
                 UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22)
@@ -56,22 +55,41 @@ struct NotchView: View {
     }
 
     private var compactBar: some View {
-        HStack(spacing: 0) {
-            CompactUsageChip(title: "Codex", color: .mint, snapshot: model.codexUsage, speechState: model.speechState)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Color.clear
-                .frame(width: cameraGap, height: 1)
-
-            HStack(spacing: 6) {
-                if model.needsAttention { AttentionDot(urgent: model.agentEvents.last?.kind == .permission) }
-                CompactUsageChip(title: "Claude", color: .orange, snapshot: model.claudeUsage)
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+        let walkers = model.mascotEnabled ? model.walkers : []
+        let hasWalkers = !walkers.isEmpty
+        return HStack(spacing: 0) {
+            compactWing(source: "codex", walkers: walkers, hasWalkers: hasWalkers)
+            Color.clear.frame(width: cameraGap, height: 1)
+            compactWing(source: "claude", walkers: walkers, hasWalkers: hasWalkers)
         }
         .frame(height: cameraHeight)
         .contentShape(Rectangle())
         .onTapGesture { model.toggleExpanded() }
+    }
+
+    private func compactWing(source: String, walkers: [AgentWalker], hasWalkers: Bool) -> some View {
+        let codex = source == "codex"
+        return VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if !codex && model.needsAttention && !hasWalkers {
+                    AttentionDot(urgent: !model.requests.isEmpty || model.agentEvents.last?.kind == .permission)
+                }
+                CompactUsageChip(title: codex ? "Codex" : "Claude", color: codex ? .mint : .orange,
+                                 snapshot: codex ? model.codexUsage : model.claudeUsage,
+                                 speechState: codex ? model.speechState : .idle, inline: hasWalkers)
+            }
+            .frame(maxWidth: .infinity, alignment: codex ? .leading : .trailing)
+            if hasWalkers {
+                // Stay inside the existing wings: nothing is drawn under the
+                // camera or added to the compact panel's height.
+                AgentParadeLane(walkers: walkers.filter { $0.source == source }, effects: model.effectsEnabled) {
+                    model.select($0)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: cameraHeight, alignment: hasWalkers ? .bottom : .center)
+        .offset(y: hasWalkers ? 3 : 0)
     }
 
     private var expandedContent: some View {
@@ -81,6 +99,8 @@ struct NotchView: View {
                 SpeechActivityIndicator(state: model.speechState)
                 Text(model.speechState.shortLabel)
                 Spacer()
+                Button { model.dashboardOpen = true } label: { Image(systemName: "rectangle.expand.vertical") }
+                    .buttonStyle(.plain).help(tr("Open dashboard"))
                 Button {
                     model.settingsOpen.toggle()
                     if model.settingsOpen { model.refreshAgentConfigs() }
@@ -122,7 +142,17 @@ struct NotchView: View {
             } else {
                 PanelTabs(model: model)
                 switch model.panelTab {
-                case .sessions: SessionsList(model: model)
+                case .sessions:
+                    if model.workspace.pendingCount > 0 {
+                        Button("Review workspace requests (\(model.workspace.pendingCount))") { model.dashboardOpen = true }
+                            .buttonStyle(.bordered).tint(.orange)
+                    }
+                    if !model.requests.isEmpty && !model.roverSessionFocus {
+                        if model.dashboardOpen {
+                            Button(tr("Requests open in dashboard")) { model.dashboardOpen = true }
+                                .buttonStyle(.bordered)
+                        } else { RequestInbox(model: model) }
+                    } else { SessionsList(model: model) }
                 case .limits: limitsTab
                 case .voice: voiceTab
                 }
@@ -352,20 +382,24 @@ private struct CompactUsageChip: View {
     let color: Color
     let snapshot: UsageSnapshot?
     var speechState: SpeechState = .idle
+    var inline = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: inline ? 4 : 6) {
             if speechState != .idle {
                 SpeechActivityIndicator(state: speechState)
+                    .scaleEffect(inline ? 0.6 : 1)
+                    .frame(width: inline ? 10 : 18, height: inline ? 10 : 18)
             } else {
                 Circle()
                 .trim(from: 0, to: progress)
-                .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: inline ? 1.5 : 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .background(Circle().stroke(.white.opacity(0.16), lineWidth: 3))
-                .frame(width: 18, height: 18)
+                .background(Circle().stroke(.white.opacity(0.16), lineWidth: inline ? 1.5 : 3))
+                .frame(width: inline ? 8 : 18, height: inline ? 8 : 18)
             }
-            VStack(alignment: .leading, spacing: 0) {
+            let layout = inline ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            layout {
                 Text(title)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                 Text(value)
@@ -373,6 +407,7 @@ private struct CompactUsageChip: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
+        .fixedSize()
     }
 
     private var progress: Double {
@@ -448,6 +483,12 @@ private struct SettingsSection: View {
             Text(tr("Alerts")).font(.system(size: 10, weight: .semibold)).padding(.top, 2)
             Toggle(tr("Limit alerts (80%, 95%, reset)"), isOn: $model.limitAlertsEnabled)
             Toggle(tr("Agent finished / needs approval"), isOn: $model.agentAlertsEnabled)
+            Toggle(tr("Sound effects"), isOn: $model.soundsEnabled)
+            Toggle(tr("Animated effects"), isOn: $model.effectsEnabled)
+            Toggle("Robot companion", isOn: $model.mascotEnabled)
+            Button(tr("Connect agent controls")) { model.connectAgentControls() }
+            Text(tr("Codex: review AgentNotch in /hooks."))
+                .font(.system(size: 9)).foregroundStyle(.secondary)
 
             Text(tr("Dictation")).font(.system(size: 10, weight: .semibold)).padding(.top, 2)
             TextField(tr("Names and terms to recognise, separated by commas"), text: $model.vocabulary)
@@ -502,89 +543,12 @@ private final class URLCollector: @unchecked Sendable {
     var urls: [URL] { lock.lock(); defer { lock.unlock() }; return storage }
 }
 
-/// Ambient light around the notch: one comet per live agent type, orange for
-/// Claude and mint for Codex, orbiting the outline. A comet moves faster while
-/// its agent works and pulses while one waits for you; finishing flashes.
-private struct NotchGlow: View {
-    let presence: AgentPresence
-    let sessions: [AgentSession]
-    let state: AgentSession.State
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private struct Comet {
-        let color: Color
-        let working: Bool
-        let waiting: Bool
-    }
-
-    private var comets: [Comet] {
-        var result: [Comet] = []
-        for (source, count, color) in [("claude", presence.claude, Color.orange), ("codex", presence.codex, Color.mint)] {
-            let mine = sessions.filter { $0.source == source }
-            let recent = Int64(Date().timeIntervalSince1970 * 1000) - 30 * 60 * 1000
-            // Codex reports only finished turns, so presence alone keeps it alive.
-            guard count > 0 || mine.contains(where: { $0.state == .working && $0.updatedAt > recent }) else { continue }
-            result.append(Comet(color: color,
-                                working: mine.contains { $0.state == .working && $0.updatedAt > recent },
-                                waiting: mine.contains { $0.state == .waiting }))
-        }
-        return result
-    }
-
-    var body: some View {
-        let comets = self.comets
-        let shape = UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22)
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: comets.isEmpty && state != .done)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            ZStack {
-                if state == .done {
-                    shape.strokeBorder(Color.white.opacity(0.5), lineWidth: 1)
-                }
-                ForEach(Array(comets.enumerated()), id: \.offset) { index, comet in
-                    // Evenly spaced, each at its own speed.
-                    let period = comet.working ? 3.2 : 7.0
-                    let head = reduceMotion
-                        ? Double(index) / Double(max(comets.count, 1))
-                        : (t / period + Double(index) / Double(comets.count)).truncatingRemainder(dividingBy: 1)
-                    let pulse = comet.waiting && !reduceMotion ? 0.55 + 0.45 * (1 + sin(t * 4)) / 2 : 1
-                    CometTrail(shape: shape, head: head, length: comet.working ? 0.16 : 0.1)
-                        .stroke(comet.color.opacity(pulse),
-                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                        .shadow(color: comet.color.opacity(0.9 * pulse), radius: 4)
-                }
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// The part of a shape's outline between head − length and head, wrapping
-/// around the start of the path.
-private struct CometTrail<S: Shape>: Shape {
-    let shape: S
-    let head: Double
-    let length: Double
-
-    func path(in rect: CGRect) -> Path {
-        let outline = shape.path(in: rect.insetBy(dx: 1, dy: 1))
-        let tail = head - length
-        var path = Path()
-        if tail >= 0 {
-            path.addPath(outline.trimmedPath(from: tail, to: head))
-        } else {
-            path.addPath(outline.trimmedPath(from: 1 + tail, to: 1))
-            path.addPath(outline.trimmedPath(from: 0, to: head))
-        }
-        return path
-    }
-}
-
 private struct PanelTabs: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         HStack(spacing: 2) {
-            tab(.sessions, tr("Sessions"), badge: model.agentEvents.count)
+            tab(.sessions, tr("Sessions"), badge: model.requests.count + model.agentEvents.count)
             tab(.limits, tr("Limits"), badge: 0)
             tab(.voice, tr("Voice"), badge: 0)
         }
@@ -593,7 +557,7 @@ private struct PanelTabs: View {
     }
 
     private func tab(_ value: AppModel.PanelTab, _ title: String, badge: Int) -> some View {
-        Button { model.panelTab = value } label: {
+        Button { model.panelTab = value; model.roverSessionFocus = false } label: {
             HStack(spacing: 4) {
                 Text(title)
                 if badge > 0 {
@@ -618,7 +582,8 @@ private struct SessionsList: View {
     @State private var showAll = false
 
     var body: some View {
-        let sessions = model.orderedSessions
+        let ordered = model.orderedSessions
+        let sessions = ordered.filter { $0.id == model.openSessionID } + ordered.filter { $0.id != model.openSessionID }
         VStack(alignment: .leading, spacing: 4) {
             if sessions.isEmpty {
                 Text(tr("No active sessions. They appear here when Claude Code or Codex are working."))

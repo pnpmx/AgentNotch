@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.9.3
+
+- Restore the original compact notch height. Fit smaller robots into the existing
+  Codex and Claude wings, with usage on one line above them; remove the added row
+  below the camera. Agent count and alerts never increase the compact footprint.
+- Keep individual colors, walking, completion signs and direct request/chat actions.
+  Place requests first when a crowded wing needs horizontal scrolling.
+- Verify unchanged compact geometry with zero, six and thirteen agents and a
+  pending question, alongside the existing request and navigation checks.
+
+## 0.9.2
+
+- Replace the orange/mint light trails with walking robots: blue Codex and orange
+  Claude, one per terminal agent or active workspace chat, with no four-agent cap.
+- Match terminal processes to sessions by tab and deduplicate workspace hook records.
+  Park robots with attention or completion signs; clicking opens the matching
+  request, result or workspace chat. Reading one alert preserves unrelated alerts.
+- Freeze motion without hiding state when effects are disabled or Reduce Motion
+  is on. Keep the dashboard companion; remove the extra generic notch mascot.
+- Cache the vector poses and animate their positions instead of repainting the
+  detailed artwork on every frame.
+- Add per-agent identity, stale-event, completion, navigation and motion checks,
+  plus synthetic compact-notch previews with walking and stopped robots.
+
+## 0.9.1
+
+- New conversation opens a chat immediately. Projects are optional; general chats
+  use a private working folder. Attach or change a project before the first message,
+  or start a separate project chat afterward without changing an existing session.
+- Bring back a quiet yellow rover companion in the dashboard and notch. It responds
+  to hover, a greeting click and agent state; it has no sound or recurring idle animation.
+  Companion visibility and motion can be switched off independently.
+- Check general-chat creation, folder permissions, project attachment and persistence.
+
+## 0.9.0
+
+- Replace the read-only dashboard with an agent workspace: project selection,
+  Claude and Codex chat, streaming replies, tool activity, approvals, questions
+  and Stop. Save conversations and drafts locally; resume their agent history.
+- Branch terminal conversations into a separate workspace chat with their context.
+- Remove the mascot and its greeting sound. Sounds now default to off.
+- Fix recurring completion sounds and finish effects caused by status-line
+  refreshes changing the last-activity timestamp. Track actual completion time.
+- Add protocol, persistence, streaming, cancellation and quiet-completion tests,
+  plus an explicit live connection/resume check and synthetic workspace previews.
+
+## 0.8.0
+
+- Native dashboard for sessions, latest responses, usage and pending requests.
+- Approve once or deny Claude Code and Codex permission requests from the notch
+  or dashboard. Show full tool arguments and bounded, labeled change previews.
+- Answer Claude Code questions with single/multiple choices or custom text.
+- Per-invocation request queue with expiration, disconnect cleanup, private local
+  transport and terminal fallback. Hook setup backs up settings and preserves
+  unrelated commands, including commands sharing the same hook group.
+- Orbit, a native animated companion with reactive expressions, orbital particles
+  and original synthesized cues. Independent sound/motion controls and support
+  for Reduce Motion; ordinary answer typing bypasses Space-to-Speak.
+- Regression checks for concurrent requests, stale clicks, timeouts, shutdown,
+  protocol output, safe configuration updates, question drafts and sound decoding.
+
 ## 0.7.0
 
 - Orbiting lights: one comet circles the notch for each live agent type,

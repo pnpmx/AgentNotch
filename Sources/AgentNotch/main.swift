@@ -9,13 +9,15 @@ import Speech
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let model = AppModel()
+    private let model = AppModel(workspace: AgentWorkspace())
     private var panelController: NotchPanelController?
+    private var dashboardController: DashboardController?
     private var statusItem: NSStatusItem?
     private var launchAtLoginItem: NSMenuItem?
     private var accessibilityItem: NSMenuItem?
     private var cancellables: Set<AnyCancellable> = []
     private var diagnosticTimer: Timer?
+    private var terminationSource: DispatchSourceSignal?
     private var layoutChecks: [Bool] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,11 +28,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        signal(SIGTERM, SIG_IGN)
+        let terminationSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        terminationSource.setEventHandler { NSApp.terminate(nil) }
+        terminationSource.resume()
+        self.terminationSource = terminationSource
         let cyclesLayout = CommandLine.arguments.contains("--layout-cycle-preview")
         if CommandLine.arguments.contains("--expanded-preview") || cyclesLayout {
             model.isExpanded = true
         }
         panelController = NotchPanelController(model: model)
+        dashboardController = DashboardController(model: model)
+        if CommandLine.arguments.contains("--dashboard") { model.dashboardOpen = true }
         configureStatusItem()
         enableLaunchAtLoginIfNeeded()
         model.start()
@@ -85,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildStatusMenu() {
         let menu = NSMenu()
         menu.addItem(withTitle: tr("Show / hide notch"), action: #selector(togglePanel), keyEquivalent: "n")
+        menu.addItem(withTitle: tr("Open dashboard"), action: #selector(openDashboard), keyEquivalent: "d")
         menu.addItem(withTitle: tr("Refresh limits"), action: #selector(refreshUsage), keyEquivalent: "r")
         menu.addItem(withTitle: tr("Connect Claude Code"), action: #selector(connectClaude), keyEquivalent: "")
         menu.addItem(withTitle: tr("Copy diagnostics"), action: #selector(copyDiagnostics), keyEquivalent: "")
@@ -120,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePanel() { panelController?.toggleVisibility() }
+    @objc private func openDashboard() { model.dashboardOpen = true }
     @objc private func refreshUsage() { Task { await model.refreshAll() } }
     @objc private func connectClaude() { model.connectClaude() }
     @objc private func requestAccessibility() { model.requestAccessibility() }
@@ -196,7 +207,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 if CommandLine.arguments.contains("--claude-bridge") {
     exit(ClaudeBridgeRunner.run())
 }
+if CommandLine.arguments.contains("--connect-agent-controls") {
+    do {
+        try AgentConfig.installControls(source: "claude", at: AgentConfig.claudeSettingsURL)
+        try AgentConfig.installControls(source: "codex", at: AgentConfig.codexHooksURL)
+        print("AgentNotch controls installed. Start new sessions; review AgentNotch in Codex /hooks.")
+        exit(0)
+    } catch {
+        fputs("AgentNotch controls: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
 // Agent hooks run this binary briefly; never start the app for them.
+if CommandLine.arguments.contains(RequestBroker.flag) {
+    exit(RequestBroker.run(arguments: CommandLine.arguments))
+}
 if CommandLine.arguments.contains(AgentEvents.flag) {
     exit(AgentEvents.run(arguments: CommandLine.arguments))
 }
@@ -205,6 +230,35 @@ if CommandLine.arguments.contains("--regression-test") {
         let app = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         Task { @MainActor in exit(await RegressionTests.run()) }
+        app.run()
+    }
+    exit(1)
+}
+if let index = CommandLine.arguments.firstIndex(of: "--render-interface-previews"), index + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
+        Task { @MainActor in exit(await InterfacePreviews.run(to: directory)) }
+        app.run()
+    }
+    exit(1)
+}
+if CommandLine.arguments.contains("--workspace-smoke-test") {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task { @MainActor in exit(await WorkspaceRegressionTests.liveSmoke()) }
+        app.run()
+    }
+    exit(1)
+}
+if let index = CommandLine.arguments.firstIndex(of: "--workspace-ui-check"), index + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let project = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
+        Task { @MainActor in exit(await InterfacePreviews.interactive(project: project)) }
         app.run()
     }
     exit(1)

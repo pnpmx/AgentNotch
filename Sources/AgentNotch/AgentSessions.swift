@@ -56,6 +56,8 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
     /// Unix milliseconds.
     var startedAt: Int64 = 0
     var updatedAt: Int64 = 0
+    /// Changed only by a completed turn, never by a status-line refresh.
+    var completedAt: Int64?
     var costUsd: Double?
     var linesAdded: Int64?
     var linesRemoved: Int64?
@@ -105,6 +107,7 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         lastMessage = try c.decodeIfPresent(String.self, forKey: .lastMessage) ?? ""
         startedAt = try c.decodeIfPresent(Int64.self, forKey: .startedAt) ?? 0
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        completedAt = try c.decodeIfPresent(Int64.self, forKey: .completedAt)
         costUsd = try c.decodeIfPresent(Double.self, forKey: .costUsd)
         linesAdded = try c.decodeIfPresent(Int64.self, forKey: .linesAdded)
         linesRemoved = try c.decodeIfPresent(Int64.self, forKey: .linesRemoved)
@@ -195,6 +198,7 @@ enum AgentSessions {
             }
         case "Stop" where payload["agent_id"] == nil:
             session.state = .done
+            session.completedAt = now
             session.activity = nil
             session.lastMessage = truncate(text("last_assistant_message").trimmingCharacters(in: .whitespacesAndNewlines), messageLimit)
             if session.model == nil, let model = payload["model"] as? String { session.model = model }
@@ -222,6 +226,7 @@ enum AgentSessions {
         session.cwd = payload["cwd"] as? String ?? ""
         session.project = AgentEvents.projectName(session.cwd)
         session.state = .done
+        session.completedAt = now
         session.updatedAt = now
         session.activity = nil
         session.lastMessage = truncate((payload["last-assistant-message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), messageLimit)
@@ -420,5 +425,21 @@ enum AgentText {
         var result = lines.joined(separator: "\n")
         while result.contains("\n\n\n") { result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Baseline historical completions silently, then alert once for each new turn.
+struct CompletionTracker {
+    private var known: [String: Int64] = [:]
+    private var initialized = false
+
+    mutating func update(_ sessions: [AgentSession]) -> Bool {
+        let current = Dictionary(sessions.compactMap { session in
+            session.completedAt.map { (session.id, $0) }
+        }, uniquingKeysWith: max)
+        let changed = initialized && current.contains { id, at in at > (known[id] ?? 0) }
+        known = current
+        initialized = true
+        return changed
     }
 }

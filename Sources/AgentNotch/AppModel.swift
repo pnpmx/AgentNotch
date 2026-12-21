@@ -48,10 +48,39 @@ final class AppModel: ObservableObject {
     @Published var presence = AgentPresence()
     private var presenceTick = 0
     @Published var openSessionID: String?
+    @Published var roverSessionFocus = false
     @Published var dropTargeted = false
     @Published var wrapped: WeekSummary?
     @Published var wrappedSavedURL: URL?
     @Published var settingsOpen = false
+    @Published var requests: [AgentRequest] = []
+    @Published var selectedRequestID: UUID?
+    @Published var questionDrafts: [UUID: [String: QuestionDraft]] = [:]
+    let workspace: AgentWorkspace
+    private var workspaceObservation: AnyCancellable?
+    @Published var dashboardOpen = false
+    @Published var workspaceFocusToken = UUID()
+    @Published private(set) var roverNow = Int64(Date().timeIntervalSince1970 * 1000)
+    @Published private var acknowledgedRovers: [String: Int64] = [:]
+    private var dismissedEventIDs: Set<Int64> = []
+    @Published var mascotEnabled = UserDefaults.standard.object(forKey: "mascotEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(mascotEnabled, forKey: "mascotEnabled") }
+    }
+    @Published var soundsEnabled = UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(soundsEnabled, forKey: "soundsEnabled") }
+    }
+    @Published var effectsEnabled = UserDefaults.standard.object(forKey: "effectsEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(effectsEnabled, forKey: "effectsEnabled") }
+    }
+    private var requestBroker: RequestBroker?
+    private let soundEffects = SoundEffects()
+
+    var selectedRequest: AgentRequest? {
+        requests.first { $0.id == selectedRequestID } ?? requests.first
+    }
+    var acceptsNotchKeyboard: Bool {
+        isExpanded && (settingsOpen || (!dashboardOpen && panelTab == .sessions && selectedRequest?.kind == .question))
+    }
 
     @Published var limitAlertsEnabled: Bool {
         didSet { UserDefaults.standard.set(limitAlertsEnabled, forKey: "limitAlerts") }
@@ -75,7 +104,7 @@ final class AppModel: ObservableObject {
     private var eventTimer: Timer?
     private var sessionsModified: Date?
     private var remindedWaits: Set<String> = []
-    private var knownDone: Set<String> = []
+    private var completionTracker = CompletionTracker()
     private var lastEventKind: [Int64: AgentEvent.Kind] = [:]
 
     let localeOptions: [(id: String, name: String)] = [
@@ -97,7 +126,8 @@ final class AppModel: ObservableObject {
     private var refreshingCodex = false
     private var speechPressHeld = false
 
-    init(speechService: (any SpeechServing)? = nil) {
+    init(speechService: (any SpeechServing)? = nil, workspace: AgentWorkspace? = nil) {
+        self.workspace = workspace ?? AgentWorkspace(storage: nil)
         self.speechService = speechService ?? SpeechService()
         selectedLocale = UserDefaults.standard.string(forKey: "speechLocale") ?? "es-ES"
         let defaults = UserDefaults.standard
@@ -109,9 +139,16 @@ final class AppModel: ObservableObject {
         uiLanguage = UILanguage.stored
         L10n.current = uiLanguage.resolved
         updateVoicePermissions()
+        workspaceObservation = self.workspace.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
     func start() {
+        _ = completionTracker.update(Array(AgentSessions.load().values))
+        let broker = RequestBroker { [weak self] requests in
+            DispatchQueue.main.async { self?.receiveRequests(requests) }
+        }
+        do { try broker.start(); requestBroker = broker }
+        catch { notice = tr("Couldn't connect agent controls: %@", error.localizedDescription) }
         speechService.onPartialText = { [weak self] text in
             self?.liveTranscript = text
         }
@@ -167,6 +204,9 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        workspace.stop()
+        requestBroker?.stop()
+        requestBroker = nil
         eventTimer?.invalidate()
         refreshTask?.cancel()
         holdSpaceMonitor.uninstall()
@@ -247,6 +287,46 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Rovers in the notch: one per live agent, stopped ones carry an alert.
+    var walkers: [AgentWalker] {
+        let chats = workspace.conversations.map { chat in
+            WorkspaceRoverState(id: chat.id, source: chat.record.source,
+                                sessionID: chat.record.threadID.map { chat.record.source == "codex" ? "codex-" + $0 : $0 },
+                                title: chat.record.title, busy: chat.busy,
+                                needsAttention: !chat.approvals.isEmpty || chat.error != nil,
+                                completedAt: chat.record.completedAt)
+        }
+        return AgentParade.walkers(presence: presence, sessions: sessions, events: agentEvents,
+                                   requests: requests, workspace: chats, acknowledged: acknowledgedRovers,
+                                   now: max(roverNow, Int64(Date().timeIntervalSince1970 * 1000)))
+    }
+
+    /// A rover was clicked: go to its session, or open the panel if it has none.
+    func select(_ walker: AgentWalker) {
+        if walker.mood == .finished, let at = walker.completedAt { acknowledgedRovers[walker.id] = at }
+        if let id = walker.conversationID, workspace.conversations.contains(where: { $0.id == id }) {
+            workspace.selectedID = id
+            workspaceFocusToken = UUID()
+            dashboardOpen = true
+            return
+        }
+        roverSessionFocus = false
+        if let id = walker.sessionID, let request = requests.first(where: { $0.sessionID == id && $0.source == walker.source }) {
+            selectedRequestID = request.id
+            dashboardOpen = false
+        } else if let id = walker.sessionID, sessions.contains(where: { $0.id == id }) {
+            roverSessionFocus = true
+        }
+        settingsOpen = false; wrapped = nil; panelTab = .sessions
+        openSessionID = walker.sessionID
+        isExpanded = true
+        if let id = walker.sessionID, let session = sessions.first(where: { $0.id == id }) { markRead(session) }
+        else if let at = walker.eventAt, let event = agentEvents.first(where: { $0.at == at }) {
+            notice = event.message.isEmpty ? event.title : event.message
+            dismissAgentEvent(event)
+        }
+    }
+
     func handoff(_ session: AgentSession) {
         let other = session.source == "codex" ? "Claude" : "Codex"
         copyToClipboard(session.handoffPrompt, notice: tr("Handoff prompt copied. Paste it in %@.", other))
@@ -282,10 +362,12 @@ final class AppModel: ObservableObject {
 
     /// Overall state for the notch: waiting beats working beats a recent finish.
     var overallState: AgentSession.State {
+        if !requests.isEmpty || workspace.pendingCount > 0 { return .waiting }
+        if workspace.conversations.contains(where: { $0.busy }) { return .working }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         if sessions.contains(where: { $0.state == .waiting }) { return .waiting }
         if sessions.contains(where: { $0.state == .working && now - $0.updatedAt < 30 * 60 * 1000 }) { return .working }
-        if sessions.contains(where: { $0.state == .done && now - $0.updatedAt < 8000 }) { return .done }
+        if sessions.contains(where: { $0.state == .done && $0.completedAt.map { now - $0 < 8000 } == true }) { return .done }
         return .idle
     }
 
@@ -294,6 +376,10 @@ final class AppModel: ObservableObject {
     }
 
     func markRead(_ session: AgentSession) {
+        if session.state == .done, let at = session.completedAt {
+            let key = AgentParade.sessionKey(session.source, session.id)
+            acknowledgedRovers[key] = max(acknowledgedRovers[key] ?? 0, at)
+        }
         for event in agentEvents where event.sessionID == session.id { dismissAgentEvent(event) }
     }
 
@@ -306,7 +392,16 @@ final class AppModel: ObservableObject {
             return 3
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        return sessions
+        var displayed = sessions
+        for request in requests {
+            var session = displayed.first { $0.id == request.sessionID } ?? AgentSession(id: request.sessionID, now: now)
+            session.source = request.source; session.project = request.project; session.cwd = request.cwd
+            session.state = .waiting; session.terminal = request.terminal ?? session.terminal
+            session.activity = nil
+            displayed.removeAll { $0.id == session.id }
+            displayed.append(session)
+        }
+        return displayed
             .filter { $0.state == .working || $0.state == .waiting || hasUnreadEvent($0) || now - $0.updatedAt < 60 * 60 * 1000 }
             .sorted { (rank($0), -$0.updatedAt) < (rank($1), -$1.updatedAt) }
     }
@@ -322,11 +417,11 @@ final class AppModel: ObservableObject {
             sessionsModified = modified
             let loaded = AgentSessions.load().values.sorted { $0.updatedAt > $1.updatedAt }
             // A light trackpad tap when a session finishes (Force Touch trackpads).
-            let finished = loaded.filter { $0.state == .done }.map { "\($0.id)-\($0.updatedAt)" }
-            if agentAlertsEnabled, !knownDone.isEmpty, finished.contains(where: { !knownDone.contains($0) }) {
+            let finished = completionTracker.update(loaded)
+            if agentAlertsEnabled, finished {
                 NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+                playFeedback(.success)
             }
-            knownDone = Set(finished)
             if loaded != sessions { sessions = loaded }
         }
         // One reminder per waiting period.
@@ -341,9 +436,10 @@ final class AppModel: ObservableObject {
 
     private func pollAgentEvents() {
         pollSessions()
-        // Process scan every ~2 s is plenty for the orbit lights.
+        // Process identity and stale-rover expiry refresh every ~2 seconds.
         presenceTick += 1
         if presenceTick % 3 == 1 {
+            roverNow = Int64(Date().timeIntervalSince1970 * 1000)
             let current = AgentPresence.current()
             if current != presence { presence = current }
         }
@@ -357,22 +453,72 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadAgentEvents() {
-        let events = agentAlertsEnabled ? AgentEvents.load().filter { $0.at > eventsSeen } : []
+        let events = agentAlertsEnabled ? AgentEvents.load().filter { $0.at > eventsSeen && !dismissedEventIDs.contains($0.id) } : []
         if events != agentEvents { agentEvents = events }
     }
 
     func dismissAgentEvent(_ event: AgentEvent) {
-        eventsSeen = max(eventsSeen, event.at)
+        dismissedEventIDs.insert(event.id)
         reloadAgentEvents()
     }
 
-    var needsAttention: Bool { !agentEvents.isEmpty || !limitAlerts.isEmpty }
+    var needsAttention: Bool { workspace.pendingCount > 0 || !requests.isEmpty || !agentEvents.isEmpty || !limitAlerts.isEmpty }
+
+    private func receiveRequests(_ incoming: [AgentRequest]) {
+        let newRequest = incoming.contains { request in !requests.contains { $0.id == request.id } }
+        requests = incoming
+        questionDrafts = questionDrafts.filter { entry in incoming.contains { $0.id == entry.key } }
+        if !incoming.contains(where: { $0.id == selectedRequestID }) { selectedRequestID = incoming.first?.id }
+        if newRequest {
+            roverSessionFocus = false
+            if !settingsOpen { panelTab = .sessions }
+            playFeedback(.attention)
+        }
+    }
+
+    func respond(to request: AgentRequest, with reply: AgentRequest.Reply) {
+        guard requests.contains(where: { $0.id == request.id }), request.expiresAt > Date(),
+              request.response(to: reply) != nil else { return }
+        requestBroker?.reply(id: request.id, reply) { [weak self] delivered in
+            guard delivered else { return }
+            DispatchQueue.main.async {
+                switch reply {
+                case .allow, .answers: self?.playFeedback(.success)
+                case .deny: self?.playFeedback(.attention)
+                case .terminal: break
+                }
+            }
+        }
+    }
+
+    func returnToTerminal(_ request: AgentRequest) {
+        respond(to: request, with: .terminal)
+        if let terminal = request.terminal { _ = TerminalLocator.jump(to: terminal) }
+        else if let session = sessions.first(where: { $0.id == request.sessionID }) { jumpToTerminal(session) }
+        else { notice = tr("Continue in the agent's terminal.") }
+    }
+
+    func playFeedback(_ cue: SoundEffects.Cue) {
+        if soundsEnabled { soundEffects.play(cue) }
+    }
+
+    func connectAgentControls() {
+        var errors: [String] = []
+        do { try AgentConfig.installControls(source: "claude", at: AgentConfig.claudeSettingsURL) }
+        catch { errors.append(error.localizedDescription) }
+        do { try AgentConfig.installControls(source: "codex", at: AgentConfig.codexHooksURL) }
+        catch { errors.append(error.localizedDescription) }
+        notice = errors.first ?? tr("Controls connected. Start new agent sessions; in Codex, review AgentNotch in /hooks.")
+        refreshAgentConfigs()
+    }
 
     // MARK: Agent configuration
 
     func refreshAgentConfigs() {
         claudeConfig = AgentConfig.claudeConfiguration()
         codexConfig = AgentConfig.codexConfiguration()
+        claudeConfig.controlsInstalled = AgentConfig.controlsPresent((try? AgentConfig.readJSON(AgentConfig.claudeSettingsURL)) ?? [:], source: "claude")
+        codexConfig.controlsInstalled = AgentConfig.controlsPresent((try? AgentConfig.readJSON(AgentConfig.codexHooksURL)) ?? [:], source: "codex")
     }
 
     func setClaudeDefaults(model: String? = nil, effort: String? = nil) {
@@ -449,7 +595,7 @@ final class AppModel: ObservableObject {
     func toggleExpanded() {
         isExpanded.toggle()
         // Open where there is something to see.
-        if isExpanded { panelTab = orderedSessions.isEmpty ? .limits : .sessions }
+        if isExpanded { panelTab = orderedSessions.isEmpty && requests.isEmpty ? .limits : .sessions }
     }
 
     func beginSpeech() {

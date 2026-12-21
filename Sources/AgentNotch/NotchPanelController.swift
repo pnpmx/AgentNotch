@@ -4,7 +4,7 @@ import CoreGraphics
 import SwiftUI
 
 /// Borderless panels never take keyboard input by default. This one does only
-/// while settings are open, so the vocabulary can be typed; as a
+/// while settings or a question are open; as a
 /// non-activating panel it still leaves the frontmost app active.
 final class NotchPanel: NSPanel {
     var acceptsKeyboard = false
@@ -37,15 +37,6 @@ final class NotchPanelController {
         model.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.layout() }
-            .store(in: &cancellables)
-        model.$settingsOpen
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] open in
-                guard let self else { return }
-                self.panel.acceptsKeyboard = open
-                if open { self.panel.makeKey() } else { self.panel.resignKey() }
-            }
             .store(in: &cancellables)
         // Close the expanded notch when the user clicks anywhere else. A
         // global monitor only sees clicks in other apps, never our own panel.
@@ -84,12 +75,19 @@ final class NotchPanelController {
 
     private func layout() {
         guard let screen = Self.preferredScreen else { return }
+        let acceptsKeyboard = model.acceptsNotchKeyboard
+        if panel.acceptsKeyboard != acceptsKeyboard {
+            panel.acceptsKeyboard = acceptsKeyboard
+            if !acceptsKeyboard { panel.resignKey() }
+            else if model.settingsOpen { panel.makeKey() }
+        }
         let left = screen.auxiliaryTopLeftArea
         let right = screen.auxiliaryTopRightArea
         let gap = left.flatMap { l in right.map { max(0, $0.minX - l.maxX) } } ?? 0
         let center = left.flatMap { l in right.map { (l.maxX + $0.minX) / 2 } } ?? screen.frame.midX
         let headerHeight = max(32, screen.safeAreaInsets.top)
-        let width = min(screen.frame.width, max(model.isExpanded ? 440 : 210, gap + 210))
+        let sideWidth: CGFloat = 210
+        let width = min(screen.frame.width, max(model.isExpanded ? 440 : sideWidth, gap + sideWidth))
         let root = AnyView(NotchView(model: model, cameraGap: gap, cameraHeight: headerHeight)
             .frame(width: width).fixedSize(horizontal: false, vertical: true)
             .environment(\.colorScheme, .dark))

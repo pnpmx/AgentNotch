@@ -32,8 +32,12 @@ final class RegressionTests {
         suite.testAgentTextCleanup()
         suite.testTerminalLocation()
         suite.testAgentPresenceClassification()
+        suite.failures += await RequestRegressionTests.run()
+        suite.failures += await WorkspaceRegressionTests.run()
+        suite.failures += ParadeRegressionTests.run()
+        suite.failures += await ParadeRegressionTests.layoutChecks()
         for failure in suite.failures { print("FAIL: \(failure)") }
-        print("Regression scenarios: 24; failures: \(suite.failures.count)")
+        print("Regression scenarios: 24 plus request/control/workspace/rover checks; failures: \(suite.failures.count)")
         return suite.failures.isEmpty ? 0 : 1
     }
 
@@ -47,7 +51,7 @@ final class RegressionTests {
         if lhs != rhs { failures.append("line \(line): \(lhs) != \(rhs)") }
     }
     private func XCTAssertEqual(_ lhs: CGFloat, _ rhs: CGFloat, accuracy: CGFloat, line: UInt = #line) {
-        XCTAssertTrue(abs(lhs - rhs) <= accuracy, "geometry mismatch", line: line)
+        XCTAssertTrue(abs(lhs - rhs) <= accuracy, "geometry mismatch: \(lhs) vs \(rhs)", line: line)
     }
     private func XCTAssertGreaterThan<T: Comparable>(_ lhs: T, _ rhs: T, line: UInt = #line) {
         XCTAssertTrue(lhs > rhs, "expected \(lhs) > \(rhs)", line: line)
@@ -104,6 +108,8 @@ final class RegressionTests {
         let model = AppModel(speechService: FakeSpeech())
         model.isExpanded = true
         let panel = NotchPanelController(model: model, show: false)
+        // Compare settled SwiftUI layouts, including the first window attachment.
+        try? await Task.sleep(for: .milliseconds(120))
         let initial = panel.frame.height
         model.speechState = .listening
         model.liveTranscript = "Synthetic transcript for layout regression."

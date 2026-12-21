@@ -13,18 +13,20 @@ struct AgentConfiguration: Equatable, Sendable {
     var effort = ""
     var models: [AgentModelOption] = []
     var hooksInstalled = false
+    var controlsInstalled = false
 
     var selectedModel: AgentModelOption? { models.first { $0.id == model } ?? models.first }
 }
 
 enum AgentConfigError: LocalizedError, Equatable {
-    case malformed, notifyInUse, invalid
+    case malformed, notifyInUse, invalid, inlineHooks
 
     var errorDescription: String? {
         switch self {
         case .malformed: return tr("Couldn't read the agent's settings file.")
         case .notifyInUse: return tr("Codex already runs another notify program; it was not replaced.")
         case .invalid: return tr("That value isn't supported.")
+        case .inlineHooks: return tr("Codex has inline hooks. Move them to hooks.json before connecting controls.")
         }
     }
 }
@@ -37,6 +39,80 @@ enum AgentConfig {
 
     static func hookCommand(source: String) -> String {
         "\"\(Bundle.main.executableURL?.path ?? "AgentNotch")\" \(AgentEvents.flag) \(source)"
+    }
+
+    static func requestCommand(source: String) -> String {
+        let path = Bundle.main.executableURL?.path ?? "AgentNotch"
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "' \(RequestBroker.flag) \(source)"
+    }
+
+    static func controlsPresent(_ settings: [String: Any], source: String) -> Bool {
+        let hooks = settings["hooks"] as? [String: Any] ?? [:]
+        let events = source == "claude" ? ["PermissionRequest", "PreToolUse"] : ["PermissionRequest"]
+        return events.allSatisfy { event in
+            (hooks[event] as? [[String: Any]] ?? []).contains { group in
+                let matcher = group["matcher"] as? String ?? ""
+                let matches = event == "PreToolUse" ? matcher == "^AskUserQuestion$" : matcher.isEmpty || matcher == "*"
+                return matches && (group["hooks"] as? [[String: Any]] ?? []).contains {
+                    ($0["command"] as? String) == requestCommand(source: source)
+                        && ($0["async"] as? Bool) != true && ($0["timeout"] as? Int ?? 0) >= 130
+                }
+            }
+        }
+    }
+
+    static var codexHooksURL: URL { codexDirectory.appendingPathComponent("hooks.json") }
+
+    static func hasInlineHooks(_ toml: String) -> Bool {
+        toml.range(of: #"(?m)^\s*(?:\[\[?hooks(?:\.|\])|hooks\s*=)"#, options: .regularExpression) != nil
+    }
+
+    /// Replaces only our synchronous request handlers. A shared group may also
+    /// contain another program; retain that program and all group metadata.
+    static func installControls(source: String, at url: URL, command: String? = nil) throws {
+        guard ["claude", "codex"].contains(source) else { throw AgentConfigError.invalid }
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        if source == "codex", !exists {
+            let config = url.deletingLastPathComponent().appendingPathComponent("config.toml")
+            if let text = try? String(contentsOf: config, encoding: .utf8), hasInlineHooks(text) { throw AgentConfigError.inlineHooks }
+        }
+        let original = exists ? try Data(contentsOf: url) : nil
+        var settings = try readJSON(url)
+        if settings["hooks"] != nil && !(settings["hooks"] is [String: Any]) { throw AgentConfigError.malformed }
+        var hooks = settings["hooks"] as? [String: Any] ?? [:]
+        let events = source == "claude" ? ["PermissionRequest", "PreToolUse"] : ["PermissionRequest"]
+        for event in events {
+            if hooks[event] != nil && !(hooks[event] is [[String: Any]]) { throw AgentConfigError.malformed }
+            var groups: [[String: Any]] = []
+            for var group in hooks[event] as? [[String: Any]] ?? [] {
+                guard let handlers = group["hooks"] as? [[String: Any]] else { throw AgentConfigError.malformed }
+                let retained = handlers.filter { handler in
+                    guard let value = handler["command"] as? String else { return true }
+                    // Anchored to our executable and exact CLI suffix, not an
+                    // arbitrary occurrence of the flag inside a shell script.
+                    let pattern = #"^(?:'[^\n]*[/]AgentNotch'|\"[^\n]*[/]AgentNotch\"|AgentNotch) --agent-request "# + source + "$"
+                    return value.range(of: pattern, options: .regularExpression) == nil
+                }
+                if !retained.isEmpty { group["hooks"] = retained; groups.append(group) }
+            }
+            var group: [String: Any] = ["hooks": [["type": "command", "command": command ?? requestCommand(source: source), "timeout": 130]]]
+            if event == "PreToolUse" { group["matcher"] = "^AskUserQuestion$" }
+            groups.append(group)
+            hooks[event] = groups
+        }
+        settings["hooks"] = hooks
+        let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+        if data == original { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let original {
+            let backup = url.deletingLastPathComponent().appendingPathComponent("\(url.lastPathComponent).agentnotch-backup-\(UUID())")
+            try original.write(to: backup, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        }
+        let current = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        guard current == original else { throw AgentConfigError.malformed }
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     // MARK: Claude Code

@@ -23,6 +23,32 @@ does not establish that microphone capture, permissions or pasting work safely.
 - Usage snapshots are stored under `~/Library/Application Support/AgentNotch`.
   These files, account settings, transcripts, screenshots and signing material
   must never be committed.
+- Terminal-hook approval/question inputs are held in memory, not written to session history.
+  An owner-only Unix socket in a private directory accepts only same-user peers.
+  Payloads, connections and wait times are bounded. The hook connection owns a
+  unique request ID; replies never target a project name or a shared agent slot.
+  App shutdown, expiration or unavailable transport returns control to the agent.
+  Allow applies once and never changes persisted permission rules.
+- Request setup preserves unrelated handlers and saves private backups. Codex
+  requires its own review/trust step; AgentNotch does not bypass that review.
+- Workspace conversations run installed agents through pipes with structured JSON.
+  User messages are never interpolated into a shell command. Stop targets only
+  the process owned by that conversation. Terminal imports fork session history.
+  Codex starts with workspace-write sandboxing, network access off and untrusted
+  command approvals; Claude uses its default permission mode. Existing explicit
+  agent rules still apply. Unsupported requests fail without granting access.
+- Workspace messages, tool activity and drafts are stored in `workspace.json`
+  under the application support directory, with owner-only file permissions.
+  The agents also retain their own histories. This file is not encrypted by the
+  application. Pending approval IDs are never persisted or replayed on launch.
+- Chats without a project use distinct owner-only folders under `Chats` in the
+  application support directory. These folders are created on first send. A
+  started conversation keeps its working directory; selecting a project then
+  starts a separate chat. Native vector companions have no audio; the notch's
+  walking animation runs only while visible agents can move and respects Reduce Motion.
+- Sound cues are synthesized for playback and
+  do not request microphone access. Synthetic preview rendering never starts
+  account providers, reads session history or installs hooks.
 - Personal builds are ad-hoc signed, not Developer ID signed or notarized.
 - Optional `--diagnostics` writes sanitized GUI-process state to the local
   support directory. It excludes transcripts, clipboard data and account details.
