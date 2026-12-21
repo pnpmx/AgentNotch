@@ -30,7 +30,7 @@ interface; German and Spanish run longest.
 
 Set `AGENTNOTCH_SUPPORT_DIR` to a temporary folder to keep a test away from your
 own sessions and chats. New text goes through `tr("…")` with an entry for every
-language in `L10n.swift`.
+language in `L10n.swift`, one line per string.
 
 `AgentNotch --workspace-smoke-test` is an explicit live integration check. It
 uses the installed agents and their configured accounts in a fresh temporary

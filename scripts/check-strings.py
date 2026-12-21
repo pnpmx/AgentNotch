@@ -8,7 +8,11 @@ import sys
 sources = pathlib.Path(__file__).resolve().parent.parent / "Sources" / "AgentNotch"
 literal = r'"((?:[^"\\]|\\.)*)"'
 table = (sources / "L10n.swift").read_text()
-keys = set(re.findall(r'^\s+' + literal + r': \["es"', table, re.M))
+rows = [line.strip().split(" | ") for line in table.split('#"""')[1].split('"""#')[0].strip().splitlines()]
+for row in rows:
+    if len(row) != 6:
+        sys.exit(f"expected six languages: {row[0]}")
+keys = {row[0].replace('"', '\\"') for row in rows}
 code = "\n".join(p.read_text() for p in sources.glob("*.swift"))
 used = set(re.findall(r'\btr\(\s*' + literal, code))
 # A choice inside the call: tr(flag ? "A" : "B")

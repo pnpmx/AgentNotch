@@ -99,7 +99,9 @@ final class NotchPanelController {
             NSEvent.removeMonitor(monitor)
             outsideClickMonitor = nil
         }
-        guard enabled else { return }
+        // A hidden notch has nothing to close, and tests must not react to the
+        // real mouse.
+        guard enabled, panel.isVisible else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.model.isExpanded = false }
         }
