@@ -16,6 +16,12 @@ enum LimitAlert: Equatable, Identifiable {
         }
     }
 
+    var windowID: String {
+        switch self {
+        case let .threshold(windowID, _, _, _), let .reset(windowID, _, _), let .available(windowID, _, _): return windowID
+        }
+    }
+
     var text: String {
         switch self {
         case let .threshold(_, label, source, percent):
@@ -115,19 +121,32 @@ struct LimitTracker {
 }
 
 enum TranscriptCleanup {
-    /// Hesitation sounds in the supported languages; only standalone words go.
-    static let fillers: Set<String> = ["um", "uh", "erm", "hmm", "mmm", "eh", "ehm", "em", "este", "ehh",
-                                       "euh", "äh", "ähm", "ehmm", "uhm", "umm"]
+    /// Hesitation sounds, per dictation language. One language's hesitation is
+    /// another's everyday word: "um" is "a" in Portuguese and "at" in German,
+    /// "em" is "in" in Portuguese. Real words such as Spanish "este" stay,
+    /// even though people also hesitate with them.
+    static let fillers: [String: Set<String>] = [
+        "en": ["um", "umm", "uh", "uhm", "erm", "hmm", "mmm"],
+        "es": ["eh", "ehh", "ehm", "em", "emm", "mmm", "hmm"],
+        "it": ["ehm", "uhm", "mmm", "hmm"],
+        "fr": ["euh", "heu", "mmm", "hmm"],
+        "de": ["äh", "ähm", "öh", "öhm", "hmm", "mmm"],
+        "pt": ["hã", "ahn", "hmm", "mmm"]
+    ]
 
-    static func removeFillers(_ text: String) -> String {
-        var result = text.split(whereSeparator: \.isWhitespace).filter { word in
-            let bare = word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).lowercased()
-            return !fillers.contains(bare)
-        }.joined(separator: " ")
-        while let first = result.first, first == "," || first == ";" {
+    static func removeFillers(_ text: String, locale: String) -> String {
+        guard let fillers = fillers[String(locale.prefix(2)).lowercased()] else { return text }
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let kept = words.filter { word in
+            !fillers.contains(word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).lowercased())
+        }
+        guard kept.count < words.count else { return text }
+        var result = kept.joined(separator: " ")
+        while let first = result.first, ",;.…".contains(first) {
             result = String(result.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
-        guard let first = result.first else { return "" }
+        // Only a sentence that lost its opening needs a new capital letter.
+        guard kept.first != words.first, let first = result.first else { return result }
         return first.uppercased() + result.dropFirst()
     }
 }

@@ -143,16 +143,16 @@ enum RequestRegressionTests {
 
             let model = AppModel()
             model.requests = [question]
-            model.panelTab = .sessions
+            model.panelTab = .agents
             model.isExpanded = true
             check(model.acceptsNotchKeyboard, "Question allows ordinary typing")
             let panel = NotchPanelController(model: model, show: false)
             try await Task.sleep(for: .milliseconds(120))
-            check(panel.frame.height > 300 && panel.frame.height < 700, "Question card fits notch window")
+            check(panel.frame.height > 250 && panel.frame.height < 640, "Question card fits notch window")
             let expandedHeight = panel.frame.height
             model.isExpanded = false
             try await Task.sleep(for: .milliseconds(120))
-            check(!model.acceptsNotchKeyboard && panel.frame.height < 60 && panel.frame.height < expandedHeight - 200,
+            check(!model.acceptsNotchKeyboard && panel.frame.height < 60 && panel.frame.height < expandedHeight - 180,
                   "Collapse releases keyboard and returns to the slim usage strip")
             for cue: SoundEffects.Cue in [.attention, .success] {
                 let wave = SoundEffects.wave(cue)

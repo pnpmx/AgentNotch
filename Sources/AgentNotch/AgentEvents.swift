@@ -5,14 +5,14 @@ import Foundation
 /// appended to a small file the app watches.
 struct AgentEvent: Codable, Equatable, Identifiable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case done, permission, needsInput
+        case done, permission, needsInput, question, failed
     }
 
     let source: String
     let kind: Kind
     let message: String
     let project: String
-    /// Unix milliseconds; also the identifier.
+    /// Unix milliseconds.
     let at: Int64
     var sessionID: String?
     /// Cost, duration and lines for a finished task, when known.
@@ -23,7 +23,8 @@ struct AgentEvent: Codable, Equatable, Identifiable, Sendable {
         case sessionID = "sessionId"
     }
 
-    var id: Int64 { at }
+    /// Two agents can finish in the same millisecond.
+    var id: String { "\(at)-\(source)-\(sessionID ?? project)-\(kind.rawValue)" }
     var agentName: String { source == "codex" ? "Codex" : "Claude" }
 
     var title: String {
@@ -31,12 +32,18 @@ struct AgentEvent: Codable, Equatable, Identifiable, Sendable {
         case .done: return tr("%@ finished", agentName)
         case .permission: return tr("%@ needs your approval", agentName)
         case .needsInput: return tr("%@ is waiting for you", agentName)
+        case .question: return tr("%@ has a question", agentName)
+        case .failed: return tr("%@ stopped with an error", agentName)
         }
     }
 }
 
 enum AgentEvents {
     static let flag = "--agent-event"
+    /// Set for agents that AgentNotch itself runs. Their chats already show
+    /// every request and result, so their hooks have nothing to add.
+    static let workspaceKey = "AGENTNOTCH_WORKSPACE"
+    static var isWorkspaceAgent: Bool { ProcessInfo.processInfo.environment[workspaceKey] != nil }
     private static let keep = 20
     private static let messageLimit = 160
 
@@ -60,13 +67,18 @@ enum AgentEvents {
         let message: String
         switch text("hook_event_name") {
         case "Stop":
-            guard payload["agent_id"] == nil else { return nil }
-            kind = .done
-            message = text("last_assistant_message") ?? ""
+            guard payload["agent_id"] == nil, AgentSessions.backgroundAgents(payload) == 0 else { return nil }
+            let reply = text("last_assistant_message") ?? ""
+            let question = AgentText.trailingQuestion(reply)
+            kind = question == nil ? .done : .question
+            message = question ?? reply
+        case "StopFailure":
+            kind = .failed
+            message = text("last_assistant_message") ?? text("error") ?? ""
         case "Notification":
             switch text("notification_type") {
             case "permission_prompt": kind = .permission
-            case "idle_prompt", "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog": kind = .needsInput
+            case "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog": kind = .needsInput
             default: return nil
             }
             message = text("message") ?? ""
@@ -81,15 +93,17 @@ enum AgentEvents {
         guard let data = raw.data(using: .utf8),
               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let kind: AgentEvent.Kind
+        let reply = payload["last-assistant-message"] as? String ?? ""
+        let question = AgentText.trailingQuestion(reply)
         switch payload["type"] as? String {
-        case "agent-turn-complete": kind = .done
+        case "agent-turn-complete": kind = question == nil ? .done : .question
         case "approval-requested": kind = .permission
         default: return nil
         }
         return AgentEvent(source: "codex", kind: kind,
-                          message: shorten(AgentText.plain(payload["last-assistant-message"] as? String ?? "")),
+                          message: shorten(AgentText.plain(question ?? reply)),
                           project: projectName(payload["cwd"] as? String), at: at,
-                          sessionID: (payload["thread-id"] as? String).map { "codex-\($0)" })
+                          sessionID: AgentSessions.codexID(payload))
     }
 
     static func load() -> [AgentEvent] {
@@ -98,16 +112,16 @@ enum AgentEvents {
     }
 
     static func append(_ event: AgentEvent) throws {
-        var events = load()
-        events.append(event)
-        if events.count > keep { events.removeFirst(events.count - keep) }
-        try AppPaths.writeAtomically(try JSONEncoder().encode(events), to: AppPaths.agentEvents)
+        try LockedFile.update(AppPaths.agentEvents, as: [AgentEvent].self, default: []) { events in
+            events.append(event)
+            if events.count > keep { events.removeFirst(events.count - keep) }
+        }
     }
 
     /// Entry point for `--agent-event claude|codex`. Hooks must never block
     /// or fail an agent, so this always exits 0 and prints nothing.
     static func run(arguments: [String]) -> Int32 {
-        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return 0 }
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count, !isWorkspaceAgent else { return 0 }
         let at = Int64(Date().timeIntervalSince1970 * 1000)
         var event: AgentEvent?
         var finished: (TaskSummary, AgentSession)?
@@ -119,9 +133,7 @@ enum AgentEvents {
             finished = try? AgentSessions.update { sessions in
                 AgentSessions.prune(&sessions, now: at)
                 let task = AgentSessions.applyClaudeHook(&sessions, payload, now: at)
-                if let terminal, let id = payload["session_id"] as? String, sessions[id] != nil {
-                    sessions[id]?.terminal = terminal
-                }
+                if let terminal, let id = payload["session_id"] as? String { sessions[id]?.terminal = terminal }
                 let session = (payload["session_id"] as? String).flatMap { sessions[$0] }
                 return task.flatMap { t in session.map { (t, $0) } }
             } ?? nil
@@ -130,13 +142,13 @@ enum AgentEvents {
             // Codex appends the JSON payload as the final argument.
             let raw = arguments.last ?? ""
             let payload = (raw.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
-            let terminal = TerminalLocator.capture()
+            let id = AgentSessions.codexID(payload)
+            let terminal = TerminalLocator.captureCodex(cwd: payload["cwd"] as? String)
             finished = try? AgentSessions.update { sessions in
                 AgentSessions.prune(&sessions, now: at)
                 let task = AgentSessions.applyCodexNotify(&sessions, payload, now: at)
-                let thread = (payload["thread-id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "codex"
-                if let terminal { sessions["codex-\(thread)"]?.terminal = terminal }
-                return task.flatMap { t in sessions["codex-\(thread)"].map { (t, $0) } }
+                if let terminal { sessions[id]?.terminal = terminal }
+                return task.flatMap { t in sessions[id].map { (t, $0) } }
             } ?? nil
             event = fromCodexNotify(raw, at: at)
         default:
@@ -146,7 +158,7 @@ enum AgentEvents {
             try? AgentStats.recordNow(source: session.source, model: session.model, project: session.project, task: task)
         }
         if var event {
-            if event.kind == .done { event.task = finished?.0 }
+            if event.kind == .done || event.kind == .question { event.task = finished?.0 }
             try? append(event)
         }
         return 0

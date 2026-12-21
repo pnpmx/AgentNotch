@@ -244,7 +244,7 @@ final class RequestBroker: @unchecked Sendable {
 
     static func run(arguments: [String]) -> Int32 {
         guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count,
-              ["claude", "codex"].contains(arguments[index + 1]) else { return 0 }
+              ["claude", "codex"].contains(arguments[index + 1]), !AgentEvents.isWorkspaceAgent else { return 0 }
         // Bound stdin as well as the socket payload. Hook writers close stdin.
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)

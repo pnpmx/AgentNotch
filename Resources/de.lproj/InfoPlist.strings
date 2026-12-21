@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "AgentNotch hört zu, während du die Leertaste hältst, um deine Stimme auf diesem Mac in Text umzuwandeln.";
+"NSSpeechRecognitionUsageDescription" = "AgentNotch wandelt deine Stimme auf diesem Mac in Text um.";
+"NSAppleEventsUsageDescription" = "AgentNotch wählt den Terminal-Tab eines Agenten aus, wenn du ihn öffnen möchtest.";

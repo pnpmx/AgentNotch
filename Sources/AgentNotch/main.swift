@@ -11,10 +11,10 @@ import Speech
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = AppModel(workspace: AgentWorkspace())
     private var panelController: NotchPanelController?
-    private var dashboardController: DashboardController?
+    private var workspaceWindow: WindowController?
+    private var settingsWindow: WindowController?
     private var statusItem: NSStatusItem?
     private var launchAtLoginItem: NSMenuItem?
-    private var accessibilityItem: NSMenuItem?
     private var cancellables: Set<AnyCancellable> = []
     private var diagnosticTimer: Timer?
     private var terminationSource: DispatchSourceSignal?
@@ -33,13 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminationSource.setEventHandler { NSApp.terminate(nil) }
         terminationSource.resume()
         self.terminationSource = terminationSource
-        let cyclesLayout = CommandLine.arguments.contains("--layout-cycle-preview")
-        if CommandLine.arguments.contains("--expanded-preview") || cyclesLayout {
-            model.isExpanded = true
-        }
         panelController = NotchPanelController(model: model)
-        dashboardController = DashboardController(model: model)
-        if CommandLine.arguments.contains("--dashboard") { model.dashboardOpen = true }
+        workspaceWindow = .workspace(model)
+        settingsWindow = .settings(model)
+        if CommandLine.arguments.contains("--chats") { model.openWorkspace() }
         configureStatusItem()
         enableLaunchAtLoginIfNeeded()
         model.start()
@@ -55,18 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let compact = self.panelController?.frame.height ?? 0
                 for _ in 0..<4 {
                     self.model.isExpanded = true
-                    try? await Task.sleep(for: .milliseconds(200))
+                    try? await Task.sleep(for: .milliseconds(450))
                     self.layoutChecks.append((self.panelController?.frame.height ?? 0) > compact + 50)
                     self.model.isExpanded = false
-                    try? await Task.sleep(for: .milliseconds(200))
+                    try? await Task.sleep(for: .milliseconds(450))
                     self.layoutChecks.append(abs((self.panelController?.frame.height ?? 0) - compact) < 1)
                 }
                 self.writeDiagnostics()
-            }
-        }
-        if cyclesLayout {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                self?.model.isExpanded = false
             }
         }
     }
@@ -77,75 +69,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func configureStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "waveform.badge.mic", accessibilityDescription: "Agent Notch")
+        item.button?.image = NSImage(systemSymbolName: "rectangle.topthird.inset.filled", accessibilityDescription: "AgentNotch")
         statusItem = item
+        installMainMenu()
         model.$uiLanguage
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rebuildStatusMenu() }
             .store(in: &cancellables)
-        model.$accessibilityReady
-            .removeDuplicates()
-            .sink { [weak self] ready in self?.updateAccessibilityItem(ready: ready) }
+        model.$openAtLogin
+            .receive(on: RunLoop.main)
+            .sink { [weak self] on in self?.launchAtLoginItem?.state = on ? .on : .off }
             .store(in: &cancellables)
+    }
+
+    /// Never visible for a menu bar app, but it is what makes Cmd+C, Cmd+V,
+    /// Cmd+W and the rest work inside its windows.
+    private func installMainMenu() {
+        let main = NSMenu()
+        func submenu(_ title: String, _ items: [(String, Selector, String)]) {
+            let menu = NSMenu(title: title)
+            for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            let entry = NSMenuItem()
+            entry.submenu = menu
+            main.addItem(entry)
+        }
+        submenu("AgentNotch", [("Quit", #selector(NSApplication.terminate(_:)), "q")])
+        submenu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                         ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                         ("Select All", #selector(NSText.selectAll(_:)), "a")])
+        submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
+        NSApp.mainMenu = main
     }
 
     /// Rebuilt whenever the interface language changes.
     private func rebuildStatusMenu() {
         let menu = NSMenu()
-        menu.addItem(withTitle: tr("Show / hide notch"), action: #selector(togglePanel), keyEquivalent: "n")
-        menu.addItem(withTitle: tr("Open dashboard"), action: #selector(openDashboard), keyEquivalent: "d")
-        menu.addItem(withTitle: tr("Refresh limits"), action: #selector(refreshUsage), keyEquivalent: "r")
-        menu.addItem(withTitle: tr("Connect Claude Code"), action: #selector(connectClaude), keyEquivalent: "")
-        menu.addItem(withTitle: tr("Copy diagnostics"), action: #selector(copyDiagnostics), keyEquivalent: "")
-        accessibilityItem = menu.addItem(withTitle: "", action: #selector(requestAccessibility), keyEquivalent: "")
+        menu.addItem(withTitle: tr("Open chats"), action: #selector(openChats), keyEquivalent: "")
+        menu.addItem(withTitle: tr("Show or hide the notch"), action: #selector(togglePanel), keyEquivalent: "")
+        menu.addItem(withTitle: tr("Settings") + "…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
         launchAtLoginItem = menu.addItem(withTitle: tr("Open at login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-
-        let languageMenu = NSMenu()
-        for language in UILanguage.allCases {
-            let entry = languageMenu.addItem(withTitle: language.nativeName, action: #selector(selectLanguage(_:)), keyEquivalent: "")
-            entry.representedObject = language.rawValue
-            entry.state = model.uiLanguage == language ? .on : .off
-            entry.target = self
-        }
-        let languageItem = menu.addItem(withTitle: tr("Interface language"), action: nil, keyEquivalent: "")
-        menu.setSubmenu(languageMenu, for: languageItem)
-
+        launchAtLoginItem?.state = model.openAtLogin ? .on : .off
+        menu.addItem(withTitle: tr("Copy diagnostics"), action: #selector(copyDiagnostics), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: tr("Quit"), action: #selector(quit), keyEquivalent: "q")
         menu.items.forEach { if $0.action != nil { $0.target = self } }
         statusItem?.menu = menu
-        updateAccessibilityItem(ready: model.accessibilityReady)
-        updateLaunchAtLoginMenu()
-    }
-
-    private func updateAccessibilityItem(ready: Bool) {
-        accessibilityItem?.title = ready ? tr("Space to Speak active") : tr("Enable Space to Speak")
-        accessibilityItem?.state = ready ? .on : .off
-    }
-
-    @objc private func selectLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let language = UILanguage(rawValue: raw) else { return }
-        model.uiLanguage = language
     }
 
     @objc private func togglePanel() { panelController?.toggleVisibility() }
-    @objc private func openDashboard() { model.dashboardOpen = true }
-    @objc private func refreshUsage() { Task { await model.refreshAll() } }
-    @objc private func connectClaude() { model.connectClaude() }
-    @objc private func requestAccessibility() { model.requestAccessibility() }
-    @objc private func toggleLaunchAtLogin() {
-        do {
-            if LaunchAtLoginController.isEnabled {
-                try LaunchAtLoginController.disable()
-            } else {
-                try LaunchAtLoginController.enable()
-            }
-        } catch {
-            model.notice = tr("Launch at login: %@", error.localizedDescription)
-        }
-        updateLaunchAtLoginMenu()
-    }
+    @objc private func openChats() { model.openWorkspace() }
+    @objc private func openSettings() { model.openSettings() }
+    @objc private func toggleLaunchAtLogin() { model.setOpenAtLogin(!model.openAtLogin) }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private var diagnostics: [String: Any] {
@@ -182,41 +158,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch { /* Optional diagnostics must never interrupt dictation. */ }
     }
 
+    /// Restores a choice the user made, for example after a reinstall.
     private func enableLaunchAtLoginIfNeeded() {
-        guard LaunchAtLoginController.shouldEnableOnLaunch else { updateLaunchAtLoginMenu(); return }
-        guard !LaunchAtLoginController.isEnabled else {
-            updateLaunchAtLoginMenu()
-            return
-        }
-        do {
-            try LaunchAtLoginController.enable()
-        } catch {
-            model.notice = tr("Enable Agent Notch in Login Items.")
-        }
-        updateLaunchAtLoginMenu()
-    }
-
-    private func updateLaunchAtLoginMenu() {
-        launchAtLoginItem?.state = LaunchAtLoginController.isEnabled ? .on : .off
-        launchAtLoginItem?.toolTip = LaunchAtLoginController.requiresApproval
-            ? tr("macOS needs approval in System Settings.")
-            : nil
+        if LaunchAtLoginController.shouldEnableOnLaunch, !LaunchAtLoginController.isEnabled { try? LaunchAtLoginController.enable() }
     }
 }
 
 if CommandLine.arguments.contains("--claude-bridge") {
     exit(ClaudeBridgeRunner.run())
 }
-if CommandLine.arguments.contains("--connect-agent-controls") {
-    do {
-        try AgentConfig.installControls(source: "claude", at: AgentConfig.claudeSettingsURL)
-        try AgentConfig.installControls(source: "codex", at: AgentConfig.codexHooksURL)
-        print("AgentNotch controls installed. Start new sessions; review AgentNotch in Codex /hooks.")
-        exit(0)
-    } catch {
-        fputs("AgentNotch controls: \(error.localizedDescription)\n", stderr)
-        exit(1)
+if CommandLine.arguments.contains("--connect-agents") {
+    var failed = false
+    func step(_ name: String, _ work: () throws -> Void) {
+        do { try work(); print("\(name): connected") }
+        catch { failed = true; fputs("\(name): \(error.localizedDescription)\n", stderr) }
     }
+    step("Location") { try AgentConfig.requirePermanentLocation() }
+    if failed { exit(1) }
+    if AgentExecutable.find("claude") != nil {
+        step("Claude Code activity") { try AgentConfig.installClaudeHooks(version: AgentConfig.installedClaudeVersion()) }
+        step("Claude Code approvals") { try AgentConfig.installControls(source: "claude", at: AgentConfig.claudeSettingsURL) }
+        step("Claude Code limits") { try ClaudeUsageProvider.installBridge() }
+    }
+    if AgentExecutable.find("codex") != nil {
+        step("Codex activity") { try AgentConfig.installCodexNotify() }
+        step("Codex approvals") { try AgentConfig.installControls(source: "codex", at: AgentConfig.codexHooksURL) }
+        print("In your next Codex session, type /hooks and trust AgentNotch.")
+    }
+    exit(failed ? 1 : 0)
 }
 // Agent hooks run this binary briefly; never start the app for them.
 if CommandLine.arguments.contains(RequestBroker.flag) {
@@ -253,16 +222,6 @@ if CommandLine.arguments.contains("--workspace-smoke-test") {
     }
     exit(1)
 }
-if let index = CommandLine.arguments.firstIndex(of: "--workspace-ui-check"), index + 1 < CommandLine.arguments.count {
-    MainActor.assumeIsolated {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let project = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
-        Task { @MainActor in exit(await InterfacePreviews.interactive(project: project)) }
-        app.run()
-    }
-    exit(1)
-}
 if CommandLine.arguments.contains("--self-test") {
     exit(SelfTests.run())
 }
@@ -272,7 +231,7 @@ if CommandLine.arguments.contains("--login-item-status") {
 }
 if CommandLine.arguments.contains("--agent-presence") {
     let presence = AgentPresence.current()
-    print("claude=\(presence.claude) codex=\(presence.codex)")
+    for source in ["claude", "codex"] { print("\(source)=\(presence.instances.filter { $0.source == source }.count)") }
     exit(0)
 }
 if CommandLine.arguments.contains("--accessibility-status") {

@@ -38,13 +38,14 @@ struct AgentRequest: Identifiable, Equatable {
     let kind: Kind
     let input: Data
     let questions: [Question]
-    let preview: ChangePreview?
+    let detail: ToolDetail
     let expiresAt: Date
     let terminal: TerminalLocation?
 
     var agentName: String { source == "codex" ? "Codex" : "Claude" }
     var project: String { AgentEvents.projectName(cwd).nilIfEmpty ?? agentName }
     var inputText: String { String(decoding: input, as: UTF8.self) }
+    var preview: ChangePreview? { detail.change }
     // Large requests can still be handed back to the terminal, but never approved
     // from an incomplete on-screen representation.
     var canReview: Bool { input.count <= 65_536 }
@@ -89,7 +90,7 @@ struct AgentRequest: Identifiable, Equatable {
             .flatMap { try? JSONDecoder().decode(TerminalLocation.self, from: $0) }
         return AgentRequest(id: UUID(), source: source, sessionID: source == "codex" ? "codex-\(session)" : session,
                             cwd: cwd, tool: tool, kind: kind, input: input, questions: questions,
-                            preview: input.count <= 65_536 ? ChangePreview.make(tool: tool, input: arguments) : nil,
+                            detail: input.count <= 65_536 ? ToolDetail.make(tool: tool, input: arguments) : ToolDetail(),
                             expiresAt: now.addingTimeInterval(lifetime), terminal: terminal)
     }
 
@@ -118,6 +119,46 @@ struct AgentRequest: Identifiable, Equatable {
     }
 }
 
+/// A tool call laid out for a person: the command or the change first, then
+/// every other argument by name, so nothing about the request is hidden.
+struct ToolDetail: Equatable {
+    struct Field: Equatable { let name: String; let value: String }
+    var command: String?
+    /// What the agent says the command is for. Its words, not a guarantee.
+    var purpose: String?
+    var change: ChangePreview?
+    var fields: [Field] = []
+
+    static func make(tool: String, input: [String: Any]) -> ToolDetail {
+        var detail = ToolDetail()
+        var shown: Set<String> = []
+        if let change = ChangePreview.make(tool: tool, input: input) {
+            detail.change = change
+            switch change.kind {
+            case .replacement: shown = ["file_path", "old_string", "new_string"]
+            case .contents: shown = ["file_path", "content"]
+            case .patch: shown = tool == "apply_patch" ? ["command"] : ["proposedChanges"]
+            }
+        } else if let command = input["command"] as? String {
+            detail.command = command
+            shown = ["command"]
+        }
+        if detail.command != nil, let purpose = input["description"] as? String {
+            detail.purpose = purpose
+            shown.insert("description")
+        }
+        detail.fields = input.keys.filter { !shown.contains($0) }.sorted().map { .init(name: $0, value: text(input[$0]!)) }
+        return detail
+    }
+
+    private static func text(_ value: Any) -> String {
+        if let string = value as? String { return string }
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes])
+        else { return String(describing: value) }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 /// Shows the proposed tool arguments; does not read or execute project files.
 struct ChangePreview: Equatable {
     enum Kind { case replacement, contents, patch }
@@ -129,6 +170,13 @@ struct ChangePreview: Equatable {
     let path: String
     let lines: [Line]
     let shortened: Bool
+
+    /// Codex file changes: one diff per file.
+    private static func patch(_ changes: Any?) -> String? {
+        guard let changes = changes as? [[String: Any]], !changes.isEmpty else { return nil }
+        let diffs = changes.compactMap { change in (change["diff"] as? String).map { (change["path"] as? String ?? "") + "\n" + $0 } }
+        return diffs.count == changes.count ? diffs.joined(separator: "\n\n") : nil
+    }
 
     static func make(tool: String, input: [String: Any]) -> ChangePreview? {
         let kind: Kind
@@ -143,7 +191,7 @@ struct ChangePreview: Equatable {
         } else if tool == "Write", let content = input["content"] as? String {
             kind = .contents
             lines = content.components(separatedBy: "\n").map { .init(prefix: "+", text: $0) }
-        } else if tool == "apply_patch", let patch = input["command"] as? String {
+        } else if let patch = tool == "apply_patch" ? input["command"] as? String : patch(input["proposedChanges"]) {
             kind = .patch
             lines = patch.components(separatedBy: "\n").map { line in
                 let prefix = line.first.map(String.init) ?? ""

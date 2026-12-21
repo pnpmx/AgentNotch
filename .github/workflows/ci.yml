@@ -23,8 +23,9 @@ jobs:
           persist-credentials: false
       - name: Check scripts and metadata
         run: |
-          zsh -n scripts/build-app.sh scripts/install-local.sh scripts/configure-claude.sh
-          plutil -lint Resources/Info.plist
+          zsh -n scripts/build-app.sh scripts/install-local.sh scripts/connect-agents.sh scripts/make-dmg.sh
+          plutil -lint Resources/Info.plist Resources/*.lproj/InfoPlist.strings
+          python3 scripts/check-strings.py
           git diff --check
       - name: Build
         run: swift build -c release -Xswiftc -warnings-as-errors

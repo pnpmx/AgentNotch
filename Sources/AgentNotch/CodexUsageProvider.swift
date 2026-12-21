@@ -43,10 +43,17 @@ private final class CodexRequestState: @unchecked Sendable {
         }
     }
 
-    func append(_ data: Data) -> Data {
+    /// Returns the lines completed by this chunk, or nil when the unfinished
+    /// one has grown past any plausible answer.
+    func lines(adding data: Data) -> [Data]? {
         lock.withLock {
             buffer.append(data)
-            return buffer
+            var lines: [Data] = []
+            while let end = buffer.firstIndex(of: 10) {
+                lines.append(Data(buffer[..<end]))
+                buffer.removeSubrange(...end)
+            }
+            return buffer.count > 2 * 1_024 * 1_024 ? nil : lines
         }
     }
 
@@ -91,7 +98,7 @@ final class CodexUsageProvider {
         let state = CodexRequestState()
         return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
-            guard let executable = executableOverride ?? Self.findCodexExecutable() else {
+            guard let executable = executableOverride ?? AgentExecutable.find("codex") else {
                 continuation.resume(throwing: CodexUsageError.executableNotFound)
                 return
             }
@@ -102,6 +109,7 @@ final class CodexUsageProvider {
             let errors = Pipe()
             process.executableURL = executable
             process.arguments = arguments
+            input.ignoreBrokenPipe()
             process.standardInput = input
             process.standardOutput = output
             process.standardError = errors
@@ -116,7 +124,9 @@ final class CodexUsageProvider {
                 continuation.resume(with: result)
             }
 
-            errors.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
+            errors.fileHandleForReading.readabilityHandler = { handle in
+                if handle.availableData.isEmpty { handle.readabilityHandler = nil }
+            }
             process.terminationHandler = { _ in
                 // Give pending stdout delivery a turn before reporting an early exit.
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
@@ -126,19 +136,14 @@ final class CodexUsageProvider {
 
             output.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
-                let current = state.append(chunk)
-                guard current.count <= 2 * 1_024 * 1_024 else {
+                // At the end of the stream this handler would be called forever.
+                guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
+                guard let lines = state.lines(adding: chunk) else {
                     finish(.failure(CodexUsageError.serverError(tr("Codex response too large."))))
                     return
                 }
-
-                guard let text = String(data: current, encoding: .utf8) else { return }
-                for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                    guard let data = line.data(using: .utf8),
-                          let object = try? JSONSerialization.jsonObject(with: data),
-                          let dictionary = object as? [String: Any]
-                    else { continue }
+                for line in lines {
+                    guard let dictionary = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
 
                     if let id = dictionary["id"] as? NSNumber, id.intValue == 1, state.claimInitialization() {
                         if dictionary["error"] != nil {
@@ -169,7 +174,7 @@ final class CodexUsageProvider {
                         "method": "initialize",
                         "id": 1,
                         "params": [
-                            "clientInfo": ["name": "agent_notch", "title": "Agent Notch", "version": "0.7.0"]
+                            "clientInfo": ["name": "agent_notch", "title": "Agent Notch", "version": AppVersion.current]
                         ]
                     ], to: input.fileHandleForWriting)
             } catch {
@@ -182,15 +187,5 @@ final class CodexUsageProvider {
             }
         }
         } onCancel: { state.cancel() }
-    }
-
-    private static func findCodexExecutable() -> URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
-            "/opt/homebrew/bin/codex",
-            "/usr/local/bin/codex",
-            "\(home)/.local/bin/codex"
-        ]
-        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map(URL.init(fileURLWithPath:))
     }
 }

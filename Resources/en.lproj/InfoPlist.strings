@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "AgentNotch listens while you hold Space, to turn your voice into text on this Mac.";
+"NSSpeechRecognitionUsageDescription" = "AgentNotch turns your voice into text on this Mac.";
+"NSAppleEventsUsageDescription" = "AgentNotch selects the terminal tab of an agent when you ask to open it.";

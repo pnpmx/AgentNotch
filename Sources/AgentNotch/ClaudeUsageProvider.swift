@@ -1,18 +1,12 @@
 import Foundation
 
 enum ClaudeBridgeError: LocalizedError {
-    case executableUnavailable
     case existingStatusLine
-    case malformedSettings
 
     var errorDescription: String? {
         switch self {
-        case .executableUnavailable:
-            return tr("Can't find the installed Agent Notch executable.")
         case .existingStatusLine:
             return tr("Claude already has a status line. I didn't overwrite it.")
-        case .malformedSettings:
-            return tr("Claude's settings file doesn't contain valid JSON.")
         }
     }
 }
@@ -66,10 +60,10 @@ enum ClaudeUsageProvider {
             throw UsageParseError.missingRateLimits
         }
         let definitions: [(key: String, label: String, minutes: Int)] = [
-            ("fh", "5 horas", 300),
-            ("sd", "7 días", 10_080),
-            ("so", "Opus · 7 días", 10_080),
-            ("sn", "Sonnet · 7 días", 10_080)
+            ("fh", "5 hours", 300),
+            ("sd", "7 days", 10_080),
+            ("so", "Opus · 7 days", 10_080),
+            ("sn", "Sonnet · 7 days", 10_080)
         ]
         let windows = definitions.compactMap { definition -> UsageWindow? in
             guard let number = latest.1[definition.key] as? NSNumber,
@@ -91,55 +85,22 @@ enum ClaudeUsageProvider {
         return try? JSONDecoder().decode(SessionInfo.self, from: data)
     }
 
-    static func isBridgeConfigured() -> Bool {
-        guard let settings = try? readSettings() else { return false }
-        guard let line = settings["statusLine"] as? [String: Any], let command = line["command"] as? String else {
-            return false
-        }
-        return command == "\"\(Bundle.main.executableURL?.path ?? "")\" --claude-bridge"
+    private static let flag = "--claude-bridge"
+    private static var command: String { "\"\(AgentConfig.executable)\" \(flag)" }
+
+    static func isBridgeConfigured(at url: URL = AgentConfig.claudeSettingsURL) -> Bool {
+        let line = (try? AgentConfig.readJSON(url))?["statusLine"] as? [String: Any]
+        return line?["command"] as? String == command
     }
 
-    static func installBridge() throws {
-        guard let executable = Bundle.main.executableURL?.path else {
-            throw ClaudeBridgeError.executableUnavailable
+    static func installBridge(at url: URL = AgentConfig.claudeSettingsURL) throws {
+        var settings = try AgentConfig.readJSON(url)
+        if let existing = (settings["statusLine"] as? [String: Any])?["command"] {
+            if existing as? String == command { return }
+            guard (existing as? String)?.hasSuffix(flag) == true else { throw ClaudeBridgeError.existingStatusLine }
         }
-        let settingsURL = claudeSettingsURL
-        var settings = try readSettings()
-        if let existing = settings["statusLine"] as? [String: Any], existing["command"] != nil {
-            if (existing["command"] as? String)?.contains("--claude-bridge") != true {
-                throw ClaudeBridgeError.existingStatusLine
-            }
-        }
-
-        if FileManager.default.fileExists(atPath: settingsURL.path) {
-            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-            let backup = settingsURL.deletingLastPathComponent().appendingPathComponent("settings.agentnotch-backup-\(stamp).json")
-            try FileManager.default.copyItem(at: settingsURL, to: backup)
-        } else {
-            try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        }
-
-        settings["statusLine"] = [
-            "type": "command",
-            "command": "\"\(executable)\" --claude-bridge",
-            "refreshInterval": 30
-        ]
-        let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: settingsURL, options: .atomic)
-    }
-
-    private static var claudeSettingsURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
-    }
-
-    private static func readSettings() throws -> [String: Any] {
-        let url = claudeSettingsURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        let data = try Data(contentsOf: url)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw ClaudeBridgeError.malformedSettings
-        }
-        return object
+        settings["statusLine"] = ["type": "command", "command": command, "refreshInterval": 30]
+        try AgentConfig.writeJSON(settings, to: url, backup: true)
     }
 }
 
@@ -155,12 +116,10 @@ enum ClaudeBridgeRunner {
             }
             // Session details arrive even before the first rate-limit reading.
             if let session = UsageParser.parseClaudeSession(object), let data = try? JSONEncoder().encode(session) {
-                try? AppPaths.writeAtomically(data, to: AppPaths.claudeSession)
+                try? AppPaths.writePrivately(data, to: AppPaths.claudeSession)
             }
             let snapshot = try UsageParser.parseClaudeStatusLine(object)
-            try FileManager.default.createDirectory(at: AppPaths.supportDirectory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(snapshot)
-            try data.write(to: AppPaths.claudeSnapshot, options: .atomic)
+            try AppPaths.writePrivately(try JSONEncoder().encode(snapshot), to: AppPaths.claudeSnapshot)
 
             let summary = snapshot.windows.prefix(2).map {
                 "\($0.displayLabel): \(UsageFormatting.percent($0.usedPercent))"

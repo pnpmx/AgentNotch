@@ -1,41 +1,31 @@
 import SwiftUI
 
+/// Decisions agents in a terminal are waiting for, one at a time.
 struct RequestInbox: View {
     @ObservedObject var model: AppModel
-    var roomy = false
-    var bodyHeight: CGFloat?
+    /// Room for the request itself; the buttons below never scroll away.
+    var maxHeight: CGFloat = 250
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(tr("Needs you"), systemImage: "hand.raised.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer()
-                Text("\(model.requests.count)").monospacedDigit()
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(.orange)
-            }
+        VStack(alignment: .leading, spacing: 8) {
             if model.requests.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(model.requests) { request in
+                            let selected = model.selectedRequest?.id == request.id
                             Button { model.selectedRequestID = request.id } label: {
-                                HStack(spacing: 4) {
-                                    Circle().fill(request.source == "codex" ? Color.mint : Color.orange).frame(width: 5, height: 5)
-                                    Text(request.project).lineLimit(1)
-                                    Text(String(request.sessionID.suffix(5))).foregroundStyle(.secondary)
-                                }
-                                .font(.system(size: 10, weight: .medium))
-                                .padding(.horizontal, 9).padding(.vertical, 6)
-                                .background(model.selectedRequest?.id == request.id ? Color.white.opacity(0.16) : .white.opacity(0.05), in: Capsule())
+                                Text(request.project).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                    .padding(.horizontal, 10).frame(height: 24)
+                                    .background(selected ? Theme.raised : Theme.surface, in: Capsule())
+                                    .foregroundStyle(selected ? .white : Theme.secondary)
                             }
-                            .buttonStyle(.plain)
-                            .help(request.cwd + " · " + request.sessionID)
+                            .buttonStyle(.plain).help(request.agentName + " · " + request.cwd)
                         }
                     }
                 }
             }
             if let request = model.selectedRequest {
-                RequestCard(model: model, request: request, roomy: roomy, bodyHeight: bodyHeight).id(request.id)
+                RequestCard(model: model, request: request, maxHeight: maxHeight).id(request.id)
             }
         }
     }
@@ -44,10 +34,8 @@ struct RequestInbox: View {
 struct RequestCard: View {
     @ObservedObject var model: AppModel
     let request: AgentRequest
-    var roomy = false
-    var bodyHeight: CGFloat?
+    var maxHeight: CGFloat = 250
     @State private var questionIndex = 0
-    @State private var showsInput = false
 
     private var answers: [String: String] {
         var result: [String: String] = [:]
@@ -58,170 +46,227 @@ struct RequestCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(request.project).font(.system(size: roomy ? 20 : 13, weight: .bold, design: .rounded))
-                    Text(request.agentName + " · " + request.tool + " · " + String(request.sessionID.suffix(8)))
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                        .help(request.sessionID)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                StateMark(kind: request.kind == .question ? .question : .needsYou, size: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                    Text(request.project).font(.system(size: 12)).foregroundStyle(Theme.secondary).help(request.cwd)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(tr("%d s left", max(0, Int(request.expiresAt.timeIntervalSince(context.date)))))
-                        .font(.system(size: 9, design: .monospaced)).foregroundStyle(.orange)
+                    let seconds = max(0, Int(request.expiresAt.timeIntervalSince(context.date)))
+                    Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(seconds < 30 ? Theme.attention : Theme.tertiary)
+                        .help(tr("After this it goes back to the terminal"))
                 }
             }
-            Text(request.cwd).font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55)).textSelection(.enabled).lineLimit(2).help(request.cwd)
-            ScrollViewReader { scroll in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !request.canReview {
-                        Label(tr("This request is too large to review here. Continue in the terminal."), systemImage: "arrow.up.forward.app")
-                    } else if request.kind == .question, request.questions.indices.contains(questionIndex) {
-                        let question = request.questions[questionIndex]
-                        HStack {
-                            Text(tr("Question %d of %d", questionIndex + 1, request.questions.count)).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { questionIndex -= 1 } label: { Image(systemName: "chevron.left") }
-                                .disabled(questionIndex == 0).help(tr("Previous question"))
-                            Button { questionIndex += 1 } label: { Image(systemName: "chevron.right") }
-                                .disabled(questionIndex + 1 == request.questions.count).help(tr("Next question"))
-                        }
-                        QuestionEditor(question: question, draft: Binding(
-                            get: { model.questionDrafts[request.id]?[question.id] ?? QuestionDraft() },
-                            set: { model.questionDrafts[request.id, default: [:]][question.id] = $0 }))
-                    } else {
-                        if let preview = request.preview { ChangePreviewView(preview: preview) }
-                        if request.preview != nil {
-                            DisclosureGroup(tr("Full request"), isExpanded: $showsInput) { inputText }
-                        } else { inputText }
-                    }
+            FittedScroll(maxHeight: maxHeight) {
+                if !request.canReview {
+                    Text(tr("This request is too long to review here. Answer it in the terminal.")).font(.system(size: 13))
+                } else if request.kind == .question, request.questions.indices.contains(questionIndex) {
+                    let question = request.questions[questionIndex]
+                    QuestionEditor(question: question, draft: Binding(
+                        get: { model.questionDrafts[request.id]?[question.id] ?? QuestionDraft() },
+                        set: { model.questionDrafts[request.id, default: [:]][question.id] = $0 }))
+                    .id(question.id)
+                } else {
+                    ToolDetailView(detail: request.detail, raw: request.inputText)
                 }
-                .font(.system(size: roomy ? 12 : 11))
-                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             }
-            .frame(height: bodyHeight ?? (roomy ? 340 : 235))
-            .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-            .onChange(of: model.questionDrafts[request.id]) { _, drafts in
-                guard request.questions.indices.contains(questionIndex) else { return }
-                let question = request.questions[questionIndex]
-                if drafts?[question.id]?.usesCustom == true { scroll.scrollTo("answer-" + question.id, anchor: .bottom) }
-            }
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(spacing: 8) {
-                    Button(tr("In terminal")) { model.returnToTerminal(request) }.buttonStyle(.bordered)
-                    Spacer(minLength: 0)
-                    if request.kind == .permission {
-                        Button(tr("Deny")) { model.respond(to: request, with: .deny) }
-                            .buttonStyle(.bordered).tint(.red)
-                        Button(tr("Allow once")) { model.respond(to: request, with: .allow) }
-                            .buttonStyle(RequestActionStyle())
-                            .disabled(!request.canReview)
-                    } else {
-                        Button(tr("Send answers")) { model.respond(to: request, with: .answers(answers)) }
-                            .buttonStyle(RequestActionStyle())
-                            .disabled(!request.canReview || answers.count != request.questions.count)
-                    }
-                }
-                .disabled(context.date >= request.expiresAt)
-            }
-            .controlSize(roomy ? .regular : .small)
-            .font(.system(size: roomy ? 12 : 10, weight: .semibold))
+            actions
         }
+        .padding(13)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.attention.opacity(0.35)))
     }
 
-    private var inputText: some View {
-        Text(verbatim: request.inputText).font(.system(size: roomy ? 11 : 10, design: .monospaced))
-            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+    private var title: String {
+        if request.kind == .question { return tr("%@ has a question", request.agentName) }
+        if request.detail.change != nil { return tr("%@ wants to change files", request.agentName) }
+        if request.detail.command != nil { return tr("%@ wants to run a command", request.agentName) }
+        return tr("%@ wants to use %@", request.agentName, request.tool)
+    }
+
+    private var isLastQuestion: Bool { questionIndex + 1 >= request.questions.count }
+
+    private var actions: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: 8) {
+                Button(tr("Open terminal")) { model.returnToTerminal(request) }.buttonStyle(ActionButton(compact: true))
+                    .help(tr("Decide in the terminal instead"))
+                Spacer(minLength: 0)
+                if request.kind == .permission {
+                    Button(tr("Deny")) { model.respond(to: request, with: .deny) }.buttonStyle(ActionButton(role: .destructive, compact: true))
+                    Button(tr("Allow once")) { model.respond(to: request, with: .allow) }.buttonStyle(ActionButton(role: .primary, compact: true))
+                        .disabled(!request.canReview)
+                } else {
+                    if request.questions.count > 1 {
+                        Text(tr("%d of %d", questionIndex + 1, request.questions.count)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.secondary)
+                    }
+                    if questionIndex > 0 { Button(tr("Back")) { questionIndex -= 1 }.buttonStyle(ActionButton(compact: true)) }
+                    if isLastQuestion {
+                        Button(tr("Send")) { model.respond(to: request, with: .answers(answers)) }.buttonStyle(ActionButton(role: .primary, compact: true))
+                            .disabled(!request.canReview || answers.count != request.questions.count)
+                    } else {
+                        Button(tr("Next")) { questionIndex += 1 }.buttonStyle(ActionButton(role: .primary, compact: true))
+                            .disabled(answers[request.questions[questionIndex].text] == nil)
+                    }
+                }
+            }
+            .disabled(context.date >= request.expiresAt)
+        }
+    }
+}
+
+/// As tall as its content, up to a limit; only then does it scroll.
+struct FittedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// What an agent wants to do. The command or change comes first, every other
+/// argument after it, and the untouched request is one click away.
+struct ToolDetailView: View {
+    let detail: ToolDetail
+    let raw: String
+    @State private var showsRaw = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let purpose = detail.purpose {
+                Text(purpose).font(.system(size: 13)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let command = detail.command { CodeText(command) }
+            if let change = detail.change { ChangePreviewView(preview: change) }
+            ForEach(detail.fields, id: \.name) { field in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(field.name).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.tertiary)
+                    Text(verbatim: field.value).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button { showsRaw.toggle() } label: {
+                Label(tr("Full request"), systemImage: showsRaw ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showsRaw { CodeText(raw) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct CodeText: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(verbatim: text).font(.system(size: 12, design: .monospaced)).lineSpacing(2).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+    }
+}
+
+/// A choice the user makes by clicking anywhere on it.
+struct OptionRow: View {
+    let label: String
+    var detail = ""
+    let selected: Bool
+    var multiple = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: selected ? (multiple ? "checkmark.square.fill" : "checkmark.circle.fill") : multiple ? "square" : "circle")
+                    .foregroundStyle(selected ? .white : Theme.tertiary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: label).font(.system(size: 13, weight: .medium))
+                    if !detail.isEmpty { Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(Theme.secondary) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background(selected ? Theme.raised : hovering ? Theme.surface : .white.opacity(0.03), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? .white.opacity(0.4) : Theme.hairline))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct AnswerField: View {
+    @Binding var text: String
+    var body: some View {
+        TextField(tr("Or write your own answer"), text: $text, axis: .vertical).textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...5)
+            .padding(.horizontal, 11).padding(.vertical, 9)
+            .background(.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(text.isEmpty ? Theme.hairline : .white.opacity(0.4)))
     }
 }
 
 private struct QuestionEditor: View {
     let question: AgentRequest.Question
     @Binding var draft: QuestionDraft
-    @FocusState private var typingAnswer: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: question.text).font(.system(size: 13, weight: .semibold)).textSelection(.enabled)
-            if question.multiple { Text(tr("Choose one or more")).font(.system(size: 10)).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: question.text).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 2)
+            if question.multiple { Text(tr("Choose one or more")).font(.system(size: 12)).foregroundStyle(Theme.secondary) }
             ForEach(question.options) { option in
-                Button {
+                OptionRow(label: option.label, detail: option.detail, selected: !draft.usesCustom && draft.choices.contains(option.label),
+                          multiple: question.multiple) {
                     draft.usesCustom = false
-                    if question.multiple {
-                        if draft.choices.contains(option.label) { draft.choices.remove(option.label) }
-                        else { draft.choices.insert(option.label) }
-                    } else { draft.choices = [option.label] }
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: !draft.usesCustom && draft.choices.contains(option.label)
-                              ? "checkmark.circle.fill" : "circle").foregroundStyle(.mint)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: option.label).fontWeight(.semibold)
-                            Text(verbatim: option.detail).font(.system(size: 10)).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(!draft.usesCustom && draft.choices.contains(option.label) ? Color.mint.opacity(0.1) : .white.opacity(0.04),
-                                in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
+                    if !question.multiple { draft.choices = [option.label] }
+                    else if draft.choices.remove(option.label) == nil { draft.choices.insert(option.label) }
                 }
-                .buttonStyle(.plain)
             }
-            Toggle(tr("Write an answer"), isOn: $draft.usesCustom).toggleStyle(.checkbox)
-            if draft.usesCustom {
-                TextField(tr("Your answer"), text: $draft.custom, axis: .vertical)
-                    .lineLimit(2...5).textFieldStyle(.roundedBorder)
-                    .focused($typingAnswer).id("answer-" + question.id)
-            }
+            // Writing an answer chooses it; clearing it returns to the options.
+            AnswerField(text: Binding(get: { draft.custom }, set: { draft.custom = $0; draft.usesCustom = !$0.isEmpty }))
         }
-        .onChange(of: draft.usesCustom) { _, custom in typingAnswer = custom }
-    }
-}
-
-private struct RequestActionStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.padding(.horizontal, 12).padding(.vertical, 6)
-            .foregroundStyle(enabled ? Color.black : Color.white.opacity(0.35))
-            .background(enabled ? Color.mint.opacity(configuration.isPressed ? 0.7 : 1) : Color.white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
     }
 }
 
 struct ChangePreviewView: View {
     let preview: ChangePreview
-    private var title: String {
-        switch preview.kind {
-        case .replacement: return tr("Proposed replacement")
-        case .contents: return tr("Proposed file contents")
-        case .patch: return tr("Proposed patch")
-        }
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            if !preview.path.isEmpty { Text(verbatim: preview.path).font(.system(size: 10, design: .monospaced)).textSelection(.enabled) }
+            if !preview.path.isEmpty {
+                Text(verbatim: preview.path).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(preview.lines.enumerated()), id: \.offset) { _, line in
+                    let color = line.prefix == "+" ? Theme.success : line.prefix == "−" ? Theme.failure : Color.white.opacity(0.8)
                     HStack(alignment: .top, spacing: 8) {
-                        Text(line.prefix).frame(width: 10)
-                        Text(verbatim: line.text.isEmpty ? " " : line.text).textSelection(.enabled)
+                        Text(line.prefix).frame(width: 9)
+                        Text(verbatim: line.text.isEmpty ? " " : line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(line.prefix == "+" ? Color.mint : line.prefix == "−" ? .pink : .white.opacity(0.8))
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(line.prefix == "+" ? Color.mint.opacity(0.06) : line.prefix == "−" ? Color.pink.opacity(0.06) : .clear)
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(color)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background { Rectangle().fill(line.prefix.trimmingCharacters(in: .whitespaces).isEmpty ? .clear : color.opacity(0.10)) }
                 }
             }
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
             if preview.shortened {
-                Text(tr("Preview shortened. Review the full request below.")).font(.system(size: 10)).foregroundStyle(.orange)
+                Text(tr("This is only the beginning. Open the full request to see everything.")).font(.system(size: 12)).foregroundStyle(Theme.attention)
             }
         }
     }

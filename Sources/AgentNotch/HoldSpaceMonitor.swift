@@ -118,8 +118,8 @@ final class HoldSpaceMonitor {
         isAvailable = available
         onAvailabilityChanged?(available)
         onStatus?(available ? tr("Space ready") : AXIsProcessTrusted()
-            ? tr("Accessibility granted; keyboard capture unavailable. Retrying…")
-            : tr("Enable Agent Notch in Settings → Privacy & Security → Accessibility."))
+            ? tr("Accessibility is on, but macOS isn't sharing the keyboard yet. Retrying…")
+            : tr("Turn on AgentNotch in System Settings → Privacy & Security → Accessibility."))
     }
 
     private func cancelPress() {
@@ -180,11 +180,17 @@ final class HoldSpaceMonitor {
 
     private static var isSupportedFrontmostApp: Bool {
         guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-        let bundles = ["com.openai.codex", "com.apple.Terminal", "com.googlecode.iterm2",
-                       "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "com.todesktop.230313mzl4w4u92",
-                       "com.microsoft.VSCode", "dev.zed.Zed"]
-        return bundles.contains { $0.lowercased() == app.bundleIdentifier?.lowercased() }
+        return supportedApps.contains(app.bundleIdentifier?.lowercased() ?? "")
     }
+
+    /// Terminals, code editors and the agents' own apps. Everywhere else Space
+    /// behaves as usual.
+    private static let supportedApps = Set([
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+        "com.github.wez.wezterm", "net.kovidgoyal.kitty", "org.alacritty",
+        "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed",
+        "com.openai.codex", DesktopChats.bundleID
+    ].map { $0.lowercased() })
 
     private static func injectSpace(proxy: CGEventTapProxy) {
         for down in [true, false] {

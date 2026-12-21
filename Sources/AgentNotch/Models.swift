@@ -11,10 +11,6 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
     let usedPercent: Double
     let resetsAt: Date?
     let durationMinutes: Int?
-
-    var remainingPercent: Double {
-        max(0, 100 - usedPercent)
-    }
 }
 
 struct UsageSnapshot: Codable, Equatable, Sendable {
@@ -25,10 +21,24 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     var origin: String? = nil
 
     var primary: UsageWindow? { windows.first }
-    var isStale: Bool { Date().timeIntervalSince(fetchedAt) > 300 || windows.contains { ($0.resetsAt ?? .distantFuture) < Date() } }
-    var ageLabel: String {
-        let minutes = max(0, Int(Date().timeIntervalSince(fetchedAt) / 60))
-        return "\(origin ?? source.rawValue) · \(tr("%d min ago", minutes))\(isStale ? " · " + tr("outdated") : "")"
+
+    /// Usage barely moves while no agent runs, so an older reading is still a
+    /// good one. After this long it is shown dimmed, with its age.
+    static let freshFor: TimeInterval = 30 * 60
+    func isStale(at now: Date = Date()) -> Bool { now.timeIntervalSince(fetchedAt) > Self.freshFor }
+
+    func ageLabel(at now: Date = Date()) -> String {
+        let seconds = max(0, now.timeIntervalSince(fetchedAt))
+        return seconds < 90 ? tr("Updated just now") : tr("Updated %@ ago", UsageFormatting.duration(seconds))
+    }
+}
+
+extension UsageWindow {
+    /// A window whose reset time has passed starts again from zero, even
+    /// before the agent reports a new reading.
+    func percent(at now: Date = Date()) -> Double {
+        if let resetsAt, resetsAt <= now { return 0 }
+        return usedPercent
     }
 }
 
@@ -40,14 +50,6 @@ struct SessionInfo: Codable, Equatable, Sendable {
     let contextPercent: Double?
     let project: String
     let updatedAt: Date
-
-    var line: String {
-        var parts = [model]
-        if let effort { parts.append(tr(AgentEffort.label(effort))) }
-        if let costUSD { parts.append(String(format: "$%.2f", costUSD)) }
-        if let contextPercent { parts.append(tr("context %d%%", Int(contextPercent.rounded()))) }
-        return parts.joined(separator: " · ")
-    }
 }
 
 enum AgentEffort {
@@ -98,9 +100,19 @@ enum SpeechState: Equatable {
     }
 }
 
+enum AppVersion {
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+}
+
 enum AppPaths {
+    /// Tests and previews point this at a temporary folder.
+    static let overrideKey = "AGENTNOTCH_SUPPORT_DIR"
+
     static var supportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if let path = ProcessInfo.processInfo.environment[overrideKey], path.hasPrefix("/") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AgentNotch", isDirectory: true)
     }
 
@@ -124,9 +136,20 @@ enum AppPaths {
         supportDirectory.appendingPathComponent("agent-events.json")
     }
 
-    static func writeAtomically(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    static var workspace: URL {
+        supportDirectory.appendingPathComponent("workspace.json")
+    }
+
+    /// Replaces a file in one step, readable only by its owner throughout.
+    static func writePrivately(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard rename(temporary.path, url.path) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 }

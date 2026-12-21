@@ -34,6 +34,7 @@ jobs:
         run: |
           swift build -c release -Xswiftc -warnings-as-errors
           .build/release/AgentNotch --self-test
+          .build/release/AgentNotch --regression-test
       - name: Build app
         run: |
           app=$(scripts/build-app.sh release | tail -1)

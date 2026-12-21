@@ -13,10 +13,8 @@ enum LaunchAtLoginController {
             || (FileManager.default.fileExists(atPath: fallbackURL.path) && launchctl(["print", "gui/\(getuid())/dev.agentnotch.mac.autostart"]) == 0)
     }
 
-    static var shouldEnableOnLaunch: Bool {
-        UserDefaults.standard.object(forKey: "launchAtLoginWanted") == nil
-            || UserDefaults.standard.bool(forKey: "launchAtLoginWanted")
-    }
+    /// Only when the user chose it: starting by itself is not ours to decide.
+    static var shouldEnableOnLaunch: Bool { UserDefaults.standard.bool(forKey: "launchAtLoginWanted") }
 
     static var requiresApproval: Bool {
         SMAppService.mainApp.status == .requiresApproval

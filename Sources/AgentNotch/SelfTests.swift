@@ -10,7 +10,7 @@ enum SelfTests {
             guard UsageFormatting.resetDescription(
                 Date(timeIntervalSince1970: 4_900),
                 now: Date(timeIntervalSince1970: 1_000)
-            ) == "reset 1 h 5 min" else { throw Failure("formato de reset") }
+            ) == "Se renueva en 1 h 5 min" else { throw Failure("reset wording") }
             FileHandle.standardOutput.write(Data("Agent Notch self-test: 4/4 OK\n".utf8))
             return 0
         } catch {

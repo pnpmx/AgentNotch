@@ -41,9 +41,9 @@ enum UsageParser {
         }
 
         let definitions: [(String, String)] = [
-            ("five_hour", "5 horas"),
-            ("seven_day", "7 días"),
-            ("spend_limit", "Gasto")
+            ("five_hour", "5 hours"),
+            ("seven_day", "7 days"),
+            ("spend_limit", "Spend")
         ]
         let windows = definitions.compactMap { key, label -> UsageWindow? in
             guard let value = limits[key] as? [String: Any], let used = number(value["used_percentage"]) else {
@@ -86,9 +86,9 @@ enum UsageParser {
             let minutes = number(value["windowDurationMins"]).flatMap { $0 > 0 && $0 <= 5_256_000 ? Int($0) : nil }
             let label: String
             switch minutes {
-            case 300: label = "5 horas"
-            case 10_080: label = "7 días"
-            default: label = key == "secondary" ? "\(name) semanal" : name
+            case 300: label = "5 hours"
+            case 10_080: label = "7 days"
+            default: label = key == "secondary" ? "\(name) weekly" : name
             }
             return UsageWindow(
                 id: "codex-\(name)-\(key)",
@@ -118,15 +118,17 @@ enum UsageFormatting {
     }
 
     static func resetDescription(_ date: Date?, now: Date = Date()) -> String {
-        guard let date else { return tr("reset unknown") }
-        if date <= now { return tr("reset overdue · refresh") }
-        let seconds = max(0, Int(date.timeIntervalSince(now)))
-        if seconds < 60 { return tr("reset <1 min") }
-        let minutes = seconds / 60
-        if minutes < 60 { return tr("reset %d min", minutes) }
+        guard let date else { return tr("Reset time unknown") }
+        if date <= now { return tr("Has reset") }
+        return tr("Resets in %@", duration(date.timeIntervalSince(now)))
+    }
+
+    /// "47 min", "2 h 5 min" or "3 d 4 h": two units at most.
+    static func duration(_ interval: TimeInterval) -> String {
+        let minutes = max(1, Int(max(0, interval) / 60))
+        if minutes < 60 { return tr("%d min", minutes) }
         let hours = minutes / 60
-        let remainder = minutes % 60
-        if hours < 24 { return remainder == 0 ? tr("reset %d h", hours) : tr("reset %d h %d min", hours, remainder) }
-        return tr("reset %d d %d h", hours / 24, hours % 24)
+        if hours < 24 { return minutes % 60 == 0 ? tr("%d h", hours) : tr("%d h %d min", hours, minutes % 60) }
+        return hours % 24 == 0 ? tr("%d d", hours / 24) : tr("%d d %d h", hours / 24, hours % 24)
     }
 }

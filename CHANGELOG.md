@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.0.0
+
+A new interface, and an audit of the whole app. The findings are in
+[AUDIT.md](AUDIT.md).
+
+**The notch says one thing at a time**
+
+- Left of the camera: what your agents need. It names the project, and says
+  whether it is working, finished, asking something or waiting for you.
+- Right of the camera: how much of your Codex and Claude limits you have used,
+  with names and bars instead of rings.
+- The walking robots and the companion are gone.
+- Colours mean one thing each: amber needs you, green finished, red failed.
+  Text is larger throughout.
+
+**It tells the truth about your agents**
+
+- A turn that ends while background agents are still working is no longer
+  announced as finished.
+- A reply that ends with a question shows as a question.
+- Pressing Esc, an API error or a closed terminal no longer leave an agent
+  "working". Claude Code 2.1.335 or later; press **Update** once.
+- A finished task isn't announced a second time a minute later.
+- Codex sessions open their own terminal tab, and Claude desktop chats open in
+  the desktop app.
+
+**Requests you can read**
+
+- Commands and file changes come first, in plain view, with every other
+  argument listed below. The untouched request is one click away.
+- The chat window shows formatted replies, code you can copy, tables, and tool
+  calls folded into steps. Return sends. Chats can be renamed and deleted.
+- One Settings window replaces the notch gear and the chat window's menu, with one
+  Connect button for each agent.
+- The whole app is translated, including the chat window and macOS permission
+  prompts: English, Spanish, Italian, French, German and Portuguese.
+
+**Fixes**
+
+- Used about 17% of a processor core all day to animate. It now does nothing
+  when nothing happens.
+- Could quit without warning when an agent closed while it was being written to.
+- Dictation removed real words as if they were hesitations: "este" in Spanish,
+  "um" and "em" in Portuguese, "um" in German.
+- Hooks running at the same time could lose alerts, and a file read at the
+  wrong moment could look empty.
+- Claude Code's default effort was saved where current models ignore it.
+- An unreadable settings or chat file could be replaced with an empty one, and
+  a settings file linked from a dotfiles folder lost its link.
+- Editing `settings.json` no longer rewrites every `/` as `\/`.
+- Agents run by the chat window no longer ask for approval twice.
+- Opening at login is off until you choose it. Existing choices are kept.
+
 ## 0.9.3
 
 - Restore the original compact notch height. Fit smaller robots into the existing

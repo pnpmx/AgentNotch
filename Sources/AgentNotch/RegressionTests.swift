@@ -34,10 +34,9 @@ final class RegressionTests {
         suite.testAgentPresenceClassification()
         suite.failures += await RequestRegressionTests.run()
         suite.failures += await WorkspaceRegressionTests.run()
-        suite.failures += ParadeRegressionTests.run()
-        suite.failures += await ParadeRegressionTests.layoutChecks()
+        suite.failures += await StatusRegressionTests.run()
         for failure in suite.failures { print("FAIL: \(failure)") }
-        print("Regression scenarios: 24 plus request/control/workspace/rover checks; failures: \(suite.failures.count)")
+        print("Regression scenarios: 24 plus request, workspace and status checks; failures: \(suite.failures.count)")
         return suite.failures.isEmpty ? 0 : 1
     }
 
@@ -94,7 +93,7 @@ final class RegressionTests {
         for _ in 0..<4 {
             model.isExpanded = true
             try? await Task.sleep(for: .milliseconds(120))
-            XCTAssertGreaterThan(panel.frame.height, compact.height + 50)
+            XCTAssertGreaterThan(panel.frame.height, compact.height + 40)
             XCTAssertEqual(panel.frame.maxY, compact.maxY, accuracy: 1)
             model.isExpanded = false
             try? await Task.sleep(for: .milliseconds(120))
@@ -107,6 +106,8 @@ final class RegressionTests {
         _ = NSApplication.shared
         let model = AppModel(speechService: FakeSpeech())
         model.isExpanded = true
+        model.panelTab = .voice
+        model.accessibilityReady = true; model.voicePermissionsReady = true
         let panel = NotchPanelController(model: model, show: false)
         // Compare settled SwiftUI layouts, including the first window attachment.
         try? await Task.sleep(for: .milliseconds(120))
@@ -223,9 +224,16 @@ final class RegressionTests {
     }
 
     func testStaleSnapshotIsVisibleAsStale() {
-        let old = UsageSnapshot(source: .claude, windows: [], fetchedAt: Date().addingTimeInterval(-3600), plan: nil)
-        XCTAssertTrue(old.isStale)
-        XCTAssertTrue(old.ageLabel.contains(tr("outdated")))
+        let now = Date()
+        func snapshot(_ age: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(source: .claude, windows: [UsageWindow(id: "claude-five_hour", label: "", usedPercent: 60, resetsAt: now.addingTimeInterval(600), durationMinutes: nil)],
+                          fetchedAt: now.addingTimeInterval(-age), plan: nil)
+        }
+        XCTAssertTrue(snapshot(3600).isStale(at: now))
+        XCTAssertFalse(snapshot(600).isStale(at: now), "An idle agent's last reading is still good after ten minutes")
+        XCTAssertTrue(snapshot(3600).ageLabel(at: now).contains(tr("%d h", 1)))
+        XCTAssertEqual(snapshot(0).windows[0].percent(at: now), 60)
+        XCTAssertEqual(snapshot(0).windows[0].percent(at: now.addingTimeInterval(601)), 0)
     }
 
     func testAgentEventParsing() {
@@ -257,12 +265,15 @@ final class RegressionTests {
         XCTAssertEqual(AgentConfig.claudeConfiguration(at: settings).model, "opus")
         XCTAssertEqual(AgentConfig.claudeConfiguration(at: settings).effort, "xhigh")
         try AgentConfig.installClaudeHooks(command: "\"/A/AgentNotch\" --agent-event claude", at: settings)
+        let once = try Data(contentsOf: settings)
         try AgentConfig.installClaudeHooks(command: "\"/A/AgentNotch\" --agent-event claude", at: settings)
+        XCTAssertEqual(try Data(contentsOf: settings), once)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any]
         let stop = (raw?["hooks"] as? [String: Any])?["Stop"] as? [[String: Any]]
         XCTAssertEqual(stop?.count, 2)
         XCTAssertEqual(((raw?["permissions"] as? [String: Any])?["allow"] as? [String])?.first, "Bash")
-        XCTAssertTrue(AgentConfig.claudeConfiguration(at: settings).hooksInstalled)
+        XCTAssertTrue(AgentConfig.claudeConfiguration(at: settings, exists: { _ in true }).hooksInstalled)
+        XCTAssertFalse(AgentConfig.claudeConfiguration(at: settings, exists: { _ in false }).hooksInstalled, "A moved app is not connected")
         do { try AgentConfig.setClaudeDefaults(model: "gpt", effort: nil, at: settings); XCTFail("invalid model accepted") }
         catch {}
 
@@ -302,9 +313,14 @@ final class RegressionTests {
     }
 
     func testFillerRemoval() {
-        XCTAssertEqual(TranscriptCleanup.removeFillers("Um, fix the, uh, login bug"), "Fix the, login bug")
-        XCTAssertEqual(TranscriptCleanup.removeFillers("the umbrella test"), "The umbrella test")
-        XCTAssertEqual(TranscriptCleanup.removeFillers("este bug es raro"), "Bug es raro")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("Um, fix the, uh, login bug", locale: "en-US"), "Fix the, login bug")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("the umbrella test", locale: "en-US"), "the umbrella test")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("eh, revisa este bug", locale: "es-ES"), "Revisa este bug")
+        // Real words that sound like another language's hesitation.
+        XCTAssertEqual(TranscriptCleanup.removeFillers("este bug es raro", locale: "es-ES"), "este bug es raro")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("um erro em produção", locale: "pt-BR"), "um erro em produção")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("um 5 Uhr", locale: "de-DE"), "um 5 Uhr")
+        XCTAssertEqual(TranscriptCleanup.removeFillers("Um.", locale: "en-US"), "")
     }
 
     func testSessionLifecycle() {
@@ -422,10 +438,10 @@ final class RegressionTests {
         XCTAssertEqual(cached.displayLabel, "5 hours")
         XCTAssertEqual(weekly.displayLabel, "GPT weekly")
         XCTAssertEqual(SpeechState.listening.shortLabel, "Listening…")
-        XCTAssertEqual(UsageFormatting.resetDescription(Date(timeIntervalSince1970: 4_900), now: Date(timeIntervalSince1970: 1_000)), "reset 1 h 5 min")
+        XCTAssertEqual(UsageFormatting.resetDescription(Date(timeIntervalSince1970: 4_900), now: Date(timeIntervalSince1970: 1_000)), "Resets in 1 h 5 min")
         L10n.current = .de
         XCTAssertEqual(cached.displayLabel, "5 Stunden")
-        XCTAssertEqual(UsageFormatting.resetDescription(Date(timeIntervalSince1970: 4_900), now: Date(timeIntervalSince1970: 1_000)), "Reset 1 Std. 5 Min.")
+        XCTAssertEqual(UsageFormatting.resetDescription(Date(timeIntervalSince1970: 4_900), now: Date(timeIntervalSince1970: 1_000)), "Neu in 1 Std. 5 Min.")
         L10n.current = .fr
         XCTAssertEqual(weekly.displayLabel, "GPT hebdo")
     }

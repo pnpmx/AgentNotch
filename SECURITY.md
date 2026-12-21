@@ -12,7 +12,7 @@ does not establish that microphone capture, permissions or pasting work safely.
   tap receives global key events, although the application filters its behavior
   by frontmost application. Do not log raw keystrokes or transcript contents.
 - Dictation temporarily writes to the system clipboard and sends Command-V.
-  Version 0.2 verifies the original process, targets that PID, preserves clipboard
+  It verifies the original process, targets that PID, preserves clipboard
   representations and restores them only if no intervening copy occurred. It
   cannot guarantee the target application accepts the synthetic paste request.
 - Codex usage starts a locally installed `codex app-server`, which uses the CLI's
@@ -20,9 +20,12 @@ does not establish that microphone capture, permissions or pasting work safely.
 - Claude usage reads a local status-line snapshot and optionally Claude Desktop's
   usage history. Connecting the bridge modifies `~/.claude/settings.json`, with
   a backup; an unrelated status-line command is preserved.
-- Usage snapshots are stored under `~/Library/Application Support/AgentNotch`.
-  These files, account settings, transcripts, screenshots and signing material
-  must never be committed.
+- Usage snapshots, and for each session the last prompt, the last reply and a
+  short description of the current step, are stored under
+  `~/Library/Application Support/AgentNotch`, readable only by their owner. File
+  contents are never kept. Sessions expire after 12 hours. None of this, nor
+  account settings, screenshots or signing material, may be committed.
+- Links in a reply open only if they are `http` or `https`.
 - Terminal-hook approval/question inputs are held in memory, not written to session history.
   An owner-only Unix socket in a private directory accepts only same-user peers.
   Payloads, connections and wait times are bounded. The hook connection owns a
@@ -31,6 +34,8 @@ does not establish that microphone capture, permissions or pasting work safely.
   Allow applies once and never changes persisted permission rules.
 - Request setup preserves unrelated handlers and saves private backups. Codex
   requires its own review/trust step; AgentNotch does not bypass that review.
+- Agents started by the chat window carry an environment variable that keeps
+  AgentNotch's terminal hooks silent, so a request is only shown in its chat.
 - Workspace conversations run installed agents through pipes with structured JSON.
   User messages are never interpolated into a shell command. Stop targets only
   the process owned by that conversation. Terminal imports fork session history.
@@ -44,8 +49,8 @@ does not establish that microphone capture, permissions or pasting work safely.
 - Chats without a project use distinct owner-only folders under `Chats` in the
   application support directory. These folders are created on first send. A
   started conversation keeps its working directory; selecting a project then
-  starts a separate chat. Native vector companions have no audio; the notch's
-  walking animation runs only while visible agents can move and respects Reduce Motion.
+  starts a separate chat. Deleting such a chat moves its folder to the Trash;
+  a project folder is never touched.
 - Sound cues are synthesized for playback and
   do not request microphone access. Synthetic preview rendering never starts
   account providers, reads session history or installs hooks.

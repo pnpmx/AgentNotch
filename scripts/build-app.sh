@@ -14,6 +14,7 @@ mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
 cp "$build_dir/AgentNotch" "$app_dir/Contents/MacOS/AgentNotch"
 cp "$project_dir/Resources/Info.plist" "$app_dir/Contents/Info.plist"
 cp "$project_dir/Resources/AppIcon.icns" "$app_dir/Contents/Resources/AppIcon.icns"
+cp -R "$project_dir"/Resources/*.lproj "$app_dir/Contents/Resources/"
 chmod +x "$app_dir/Contents/MacOS/AgentNotch"
 codesign --force --deep --sign - \
   --requirements '=designated => identifier "dev.agentnotch.mac"' \

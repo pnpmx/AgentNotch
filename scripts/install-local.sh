@@ -32,7 +32,7 @@ for process_id in $(pgrep -x AgentNotch || true); do
       sleep 0.1
     done
     if kill -0 "$process_id" 2>/dev/null; then
-      echo "AgentNotch no terminó; instalación cancelada." >&2
+      echo "AgentNotch did not quit; nothing was installed." >&2
       exit 1
     fi
   fi

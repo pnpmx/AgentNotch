@@ -3,11 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>AgentNotch selects the Terminal or iTerm2 tab of an agent session when you ask to jump to it.</string>
+	<string>AgentNotch selects the terminal tab of an agent when you ask to open it.</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>es</string><string>it</string><string>fr</string><string>de</string><string>pt</string></array>
     <key>CFBundleDevelopmentRegion</key>
-    <string>es</string>
+    <string>en</string>
     <key>CFBundleExecutable</key>
     <string>AgentNotch</string>
     <key>CFBundleIdentifier</key>
@@ -15,21 +17,21 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Agent Notch</string>
+    <string>AgentNotch</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-	<string>0.9.3</string>
+	<string>1.0.0</string>
     <key>CFBundleVersion</key>
-	<string>15</string>
+	<string>16</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Agent Notch usa el micrófono para transcribir tu voz localmente.</string>
+    <string>AgentNotch listens while you hold Space, to turn your voice into text on this Mac.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Agent Notch usa SpeechAnalyzer para convertir tu voz en texto en el dispositivo.</string>
+    <string>AgentNotch turns your voice into text on this Mac.</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 AgentNotch contributors. MIT License.</string>
 </dict>

@@ -12,14 +12,19 @@ struct AgentConfiguration: Equatable, Sendable {
     var model = ""
     var effort = ""
     var models: [AgentModelOption] = []
+    /// Live activity and alerts.
     var hooksInstalled = false
+    /// Connected by an earlier version, or this agent can now report more.
+    var hooksOutdated = false
+    /// Approving and answering from the notch.
     var controlsInstalled = false
 
     var selectedModel: AgentModelOption? { models.first { $0.id == model } ?? models.first }
+    var isConnected: Bool { hooksInstalled && controlsInstalled }
 }
 
 enum AgentConfigError: LocalizedError, Equatable {
-    case malformed, notifyInUse, invalid, inlineHooks
+    case malformed, notifyInUse, invalid, inlineHooks, changed, notInstalled
 
     var errorDescription: String? {
         switch self {
@@ -27,6 +32,8 @@ enum AgentConfigError: LocalizedError, Equatable {
         case .notifyInUse: return tr("Codex already runs another notify program; it was not replaced.")
         case .invalid: return tr("That value isn't supported.")
         case .inlineHooks: return tr("Codex has inline hooks. Move them to hooks.json before connecting controls.")
+        case .changed: return tr("The settings file changed while saving. Nothing was overwritten; try again.")
+        case .notInstalled: return tr("Move AgentNotch to Applications and open it from there first.")
         }
     }
 }
@@ -37,13 +44,33 @@ enum AgentConfig {
     ]
     static let claudeEfforts = ["low", "medium", "high", "xhigh"]
 
-    static func hookCommand(source: String) -> String {
-        "\"\(Bundle.main.executableURL?.path ?? "AgentNotch")\" \(AgentEvents.flag) \(source)"
+    static var executable: String { Bundle.main.executableURL?.path ?? "AgentNotch" }
+
+    /// Agents keep this path in their settings. Opened straight from a disk
+    /// image or a download, macOS runs the app from a place that disappears.
+    static func requirePermanentLocation(_ path: String = executable) throws {
+        if path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") { throw AgentConfigError.notInstalled }
     }
 
-    static func requestCommand(source: String) -> String {
-        let path = Bundle.main.executableURL?.path ?? "AgentNotch"
-        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "' \(RequestBroker.flag) \(source)"
+    private static func command(_ flag: String, _ source: String) -> String {
+        "'" + executable.replacingOccurrences(of: "'", with: "'\\''") + "' \(flag) \(source)"
+    }
+    static func hookCommand(source: String) -> String { command(AgentEvents.flag, source) }
+    static func requestCommand(source: String) -> String { command(RequestBroker.flag, source) }
+
+    /// The executable of a handler that AgentNotch installed, or nil for
+    /// anything else. Anchored to the whole command, so a user's own script
+    /// that merely mentions the flag is never taken for ours.
+    static func ownedExecutable(_ command: String?, flag: String, source: String) -> String? {
+        guard let command, command.hasSuffix(" \(flag) \(source)") else { return nil }
+        var path = String(command.dropLast(" \(flag) \(source)".count))
+        if let quote = path.first, quote == "'" || quote == "\"" {
+            guard path.count > 2, path.last == quote else { return nil }
+            path = String(path.dropFirst().dropLast())
+            if quote == "'" { path = path.replacingOccurrences(of: "'\\''", with: "'") }
+        }
+        guard !path.contains("\n"), path == "AgentNotch" || path.hasSuffix("/AgentNotch") else { return nil }
+        return path
     }
 
     static func controlsPresent(_ settings: [String: Any], source: String) -> Bool {
@@ -67,52 +94,47 @@ enum AgentConfig {
         toml.range(of: #"(?m)^\s*(?:\[\[?hooks(?:\.|\])|hooks\s*=)"#, options: .regularExpression) != nil
     }
 
-    /// Replaces only our synchronous request handlers. A shared group may also
-    /// contain another program; retain that program and all group metadata.
-    static func installControls(source: String, at url: URL, command: String? = nil) throws {
-        guard ["claude", "codex"].contains(source) else { throw AgentConfigError.invalid }
-        let exists = FileManager.default.fileExists(atPath: url.path)
-        if source == "codex", !exists {
-            let config = url.deletingLastPathComponent().appendingPathComponent("config.toml")
-            if let text = try? String(contentsOf: config, encoding: .utf8), hasInlineHooks(text) { throw AgentConfigError.inlineHooks }
+    /// Replaces only our own handlers for one event. A shared group may also
+    /// contain another program; that program and the group's settings stay.
+    private static func replaceHandlers(in hooks: inout [String: Any], event: String, flag: String, source: String,
+                                        with group: [String: Any]?) throws {
+        if hooks[event] != nil && !(hooks[event] is [[String: Any]]) { throw AgentConfigError.malformed }
+        var groups: [[String: Any]] = []
+        for var existing in hooks[event] as? [[String: Any]] ?? [] {
+            guard let handlers = existing["hooks"] as? [[String: Any]] else { throw AgentConfigError.malformed }
+            let retained = handlers.filter { ownedExecutable($0["command"] as? String, flag: flag, source: source) == nil }
+            if retained.count == handlers.count { groups.append(existing) }
+            else if !retained.isEmpty { existing["hooks"] = retained; groups.append(existing) }
         }
-        let original = exists ? try Data(contentsOf: url) : nil
-        var settings = try readJSON(url)
+        if let group { groups.append(group) }
+        hooks[event] = groups.isEmpty ? nil : groups
+    }
+
+    private static func editHooks(at url: URL, _ change: (inout [String: Any]) throws -> Void) throws {
+        let original = try ConfigFile.read(url)
+        var settings = try parse(original)
         if settings["hooks"] != nil && !(settings["hooks"] is [String: Any]) { throw AgentConfigError.malformed }
         var hooks = settings["hooks"] as? [String: Any] ?? [:]
-        let events = source == "claude" ? ["PermissionRequest", "PreToolUse"] : ["PermissionRequest"]
-        for event in events {
-            if hooks[event] != nil && !(hooks[event] is [[String: Any]]) { throw AgentConfigError.malformed }
-            var groups: [[String: Any]] = []
-            for var group in hooks[event] as? [[String: Any]] ?? [] {
-                guard let handlers = group["hooks"] as? [[String: Any]] else { throw AgentConfigError.malformed }
-                let retained = handlers.filter { handler in
-                    guard let value = handler["command"] as? String else { return true }
-                    // Anchored to our executable and exact CLI suffix, not an
-                    // arbitrary occurrence of the flag inside a shell script.
-                    let pattern = #"^(?:'[^\n]*[/]AgentNotch'|\"[^\n]*[/]AgentNotch\"|AgentNotch) --agent-request "# + source + "$"
-                    return value.range(of: pattern, options: .regularExpression) == nil
-                }
-                if !retained.isEmpty { group["hooks"] = retained; groups.append(group) }
-            }
-            var group: [String: Any] = ["hooks": [["type": "command", "command": command ?? requestCommand(source: source), "timeout": 130]]]
-            if event == "PreToolUse" { group["matcher"] = "^AskUserQuestion$" }
-            groups.append(group)
-            hooks[event] = groups
-        }
+        try change(&hooks)
+        // Already as it should be: leave the file, and its formatting, alone.
+        if NSDictionary(dictionary: hooks).isEqual(to: settings["hooks"] as? [String: Any] ?? [:]) { return }
         settings["hooks"] = hooks
-        let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
-        if data == original { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let original {
-            let backup = url.deletingLastPathComponent().appendingPathComponent("\(url.lastPathComponent).agentnotch-backup-\(UUID())")
-            try original.write(to: backup, options: .withoutOverwriting)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        try ConfigFile.write(encode(settings), to: url, replacing: original, backup: true)
+    }
+
+    static func installControls(source: String, at url: URL, command: String? = nil) throws {
+        guard ["claude", "codex"].contains(source) else { throw AgentConfigError.invalid }
+        if source == "codex", !FileManager.default.fileExists(atPath: url.path) {
+            let config = url.deletingLastPathComponent().appendingPathComponent("config.toml")
+            if hasInlineHooks(try ConfigFile.readText(config)) { throw AgentConfigError.inlineHooks }
         }
-        let current = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
-        guard current == original else { throw AgentConfigError.malformed }
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try editHooks(at: url) { hooks in
+            for event in source == "claude" ? ["PermissionRequest", "PreToolUse"] : ["PermissionRequest"] {
+                var group: [String: Any] = ["hooks": [["type": "command", "command": command ?? requestCommand(source: source), "timeout": 130]]]
+                if event == "PreToolUse" { group["matcher"] = "^AskUserQuestion$" }
+                try replaceHandlers(in: &hooks, event: event, flag: RequestBroker.flag, source: source, with: group)
+            }
+        }
     }
 
     // MARK: Claude Code
@@ -121,43 +143,100 @@ enum AgentConfig {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
     }
 
-    static func readJSON(_ url: URL) throws -> [String: Any] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
-            throw AgentConfigError.malformed
-        }
+    private static func parse(_ data: Data?) throws -> [String: Any] {
+        guard let data else { return [:] }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw AgentConfigError.malformed }
         return object
     }
 
-    static func writeJSON(_ object: [String: Any], to url: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+    private static func encode(_ object: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }
 
-    /// Prompts and tool calls feed live activity; notifications and stops alerts.
-    static let claudeHookEvents = ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+    static func readJSON(_ url: URL) throws -> [String: Any] { try parse(ConfigFile.read(url)) }
 
-    static func claudeHookPresent(_ settings: [String: Any], _ event: String) -> Bool {
+    static func writeJSON(_ object: [String: Any], to url: URL, backup: Bool = false) throws {
+        try ConfigFile.write(encode(object), to: url, replacing: ConfigFile.read(url), backup: backup)
+    }
+
+    /// Prompts and tool calls feed live activity; the rest are alerts.
+    static let claudeHookEvents = ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+    /// Turns that end in an error, with Esc, or with the session itself. An
+    /// older Claude Code doesn't know these names, so it isn't given them.
+    static let claudeEndingEvents = ["StopFailure", "Interrupt", "SessionEnd"]
+    static let endingEventsVersion = [2, 1, 335]
+
+    static func hookEvents(claudeVersion: [Int]?) -> [String] {
+        guard let claudeVersion, !claudeVersion.lexicographicallyPrecedes(endingEventsVersion) else { return claudeHookEvents }
+        return claudeHookEvents + claudeEndingEvents
+    }
+
+    /// "2.1.353 (Claude Code)" → [2, 1, 353]
+    static func parseVersion(_ text: String) -> [Int]? {
+        let parts = text.prefix { $0.isNumber || $0 == "." }.split(separator: ".").compactMap { Int($0) }
+        return parts.count == 3 ? parts : nil
+    }
+
+    /// Starts `claude --version`; call off the main thread.
+    static func installedClaudeVersion() -> [Int]? {
+        guard let executable = AgentExecutable.find("claude") else { return nil }
+        let process = Process(), output = Pipe()
+        process.executableURL = executable
+        process.arguments = ["--version"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if process.isRunning { process.terminate() } }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return parseVersion(String(decoding: data, as: UTF8.self))
+    }
+
+    static func claudeHookPresent(_ settings: [String: Any], _ event: String,
+                                  exists: (String) -> Bool = FileManager.default.isExecutableFile) -> Bool {
         let hooks = settings["hooks"] as? [String: Any] ?? [:]
         return (hooks[event] as? [[String: Any]] ?? []).contains { group in
             (group["hooks"] as? [[String: Any]] ?? []).contains {
-                ($0["command"] as? String)?.contains(AgentEvents.flag) == true
+                ownedExecutable($0["command"] as? String, flag: AgentEvents.flag, source: "claude").map(exists) == true
             }
         }
     }
 
-    static func claudeHooksPresent(_ settings: [String: Any]) -> Bool {
-        claudeHookEvents.allSatisfy { claudeHookPresent(settings, $0) }
+    static func claudeConfiguration(at url: URL = claudeSettingsURL, version: [Int]? = nil,
+                                    exists: (String) -> Bool = FileManager.default.isExecutableFile) -> AgentConfiguration {
+        let settings = (try? readJSON(url)) ?? [:]
+        let model = settings["model"] as? String ?? ""
+        let installed = claudeHookEvents.allSatisfy { claudeHookPresent(settings, $0, exists: exists) }
+        return AgentConfiguration(
+            model: model,
+            effort: claudeEffort(settings, model: model),
+            models: claudeModels.map { AgentModelOption(id: $0.id, name: $0.name, efforts: $0.id.isEmpty ? [] : claudeEfforts) },
+            hooksInstalled: installed,
+            hooksOutdated: installed && !hookEvents(claudeVersion: version).allSatisfy { claudeHookPresent(settings, $0, exists: exists) },
+            controlsInstalled: controlsPresent(settings, source: "claude"))
     }
 
-    static func claudeConfiguration(at url: URL = claudeSettingsURL) -> AgentConfiguration {
-        let settings = (try? readJSON(url)) ?? [:]
-        return AgentConfiguration(
-            model: settings["model"] as? String ?? "",
-            effort: settings["effortLevel"] as? String ?? "",
-            models: claudeModels.map { AgentModelOption(id: $0.id, name: $0.name, efforts: claudeEfforts) },
-            hooksInstalled: claudeHooksPresent(settings))
+    /// Current models read their effort from their own entry in
+    /// `modelSettings` and ignore the top-level `effortLevel`, so the entry is
+    /// what has to change. It is keyed by full name, not by alias.
+    static func canonicalModel(_ model: String, settings: [String: Any]) -> String? {
+        let newest = ["opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"]
+        let name = model.replacingOccurrences(of: "[1m]", with: "")
+        guard let known = newest[name] else { return name.hasPrefix("claude-") ? name : nil }
+        // Claude Code adds entries for newer models than this build knows.
+        func version(_ id: String) -> [Int]? {
+            let parts = id.dropFirst("claude-\(name)-".count).split(separator: "-").map { Int($0) }
+            guard id.hasPrefix("claude-\(name)-"), !parts.isEmpty, parts.allSatisfy({ ($0 ?? 1000) < 1000 }) else { return nil }
+            return parts.compactMap { $0 }
+        }
+        let saved = (settings["modelSettings"] as? [String: Any] ?? [:]).keys
+        return ([known] + saved).filter { version($0) != nil }.max { version($0)!.lexicographicallyPrecedes(version($1)!) }
+    }
+
+    static func claudeEffort(_ settings: [String: Any], model: String) -> String {
+        guard let name = canonicalModel(model, settings: settings) else { return "" }
+        return ((settings["modelSettings"] as? [String: Any])?[name] as? [String: Any])?["effortLevel"] as? String ?? ""
     }
 
     /// Empty strings remove the key, restoring Claude Code's default.
@@ -168,29 +247,31 @@ enum AgentConfig {
             settings["model"] = model.isEmpty ? nil : model
         }
         if let effort {
-            guard effort.isEmpty || claudeEfforts.contains(effort) else { throw AgentConfigError.invalid }
-            settings["effortLevel"] = effort.isEmpty ? nil : effort
+            guard effort.isEmpty || claudeEfforts.contains(effort),
+                  let name = canonicalModel(settings["model"] as? String ?? "", settings: settings) else { throw AgentConfigError.invalid }
+            if settings["modelSettings"] != nil && !(settings["modelSettings"] is [String: Any]) { throw AgentConfigError.malformed }
+            var models = settings["modelSettings"] as? [String: Any] ?? [:]
+            var entry = models[name] as? [String: Any] ?? [:]
+            entry["effortLevel"] = effort.isEmpty ? nil : effort
+            models[name] = entry.isEmpty ? nil : entry
+            settings["modelSettings"] = models.isEmpty ? nil : models
         }
         try writeJSON(settings, to: url)
     }
 
-    static func installClaudeHooks(command: String = hookCommand(source: "claude"), at url: URL = claudeSettingsURL) throws {
-        var settings = try readJSON(url)
-        guard !claudeHooksPresent(settings) else { return }
-        if FileManager.default.fileExists(atPath: url.path) {
-            let stamp = Int(Date().timeIntervalSince1970)
-            let backup = url.deletingLastPathComponent().appendingPathComponent("settings.agentnotch-backup-\(stamp).json")
-            try? FileManager.default.copyItem(at: url, to: backup)
+    static func installClaudeHooks(command: String = hookCommand(source: "claude"), at url: URL = claudeSettingsURL,
+                                   version: [Int]? = nil) throws {
+        let wanted = hookEvents(claudeVersion: version)
+        try editHooks(at: url) { hooks in
+            for event in claudeHookEvents + claudeEndingEvents {
+                var handler: [String: Any] = ["type": "command", "command": command]
+                // Claude Code is about to exit; a background hook might not run.
+                if event == "SessionEnd" { handler["timeout"] = 5 }
+                else { handler["async"] = true; handler["timeout"] = 10 }
+                try replaceHandlers(in: &hooks, event: event, flag: AgentEvents.flag, source: "claude",
+                                    with: wanted.contains(event) ? ["matcher": "*", "hooks": [handler]] : nil)
+            }
         }
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
-        let hook: [String: Any] = ["type": "command", "command": command, "async": true, "timeout": 10]
-        for event in claudeHookEvents where !claudeHookPresent(settings, event) {
-            var groups = hooks[event] as? [[String: Any]] ?? []
-            groups.append(["matcher": "*", "hooks": [hook]])
-            hooks[event] = groups
-        }
-        settings["hooks"] = hooks
-        try writeJSON(settings, to: url)
     }
 
     // MARK: Codex
@@ -255,7 +336,8 @@ enum AgentConfig {
             model: tomlGet(text, "model") ?? "",
             effort: tomlGet(text, "model_reasoning_effort") ?? "",
             models: codexModels(),
-            hooksInstalled: tomlGet(text, "notify")?.contains(AgentEvents.flag) == true)
+            hooksInstalled: notifyExecutable(text).map(FileManager.default.isExecutableFile) == true,
+            controlsInstalled: controlsPresent((try? readJSON(codexHooksURL)) ?? [:], source: "codex"))
     }
 
     static func isSafeIdentifier(_ value: String) -> Bool {
@@ -266,14 +348,14 @@ enum AgentConfig {
 
     static func setCodexDefaults(model: String?, effort: String?) throws {
         let url = codexDirectory.appendingPathComponent("config.toml")
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let original = try ConfigFile.read(url)
+        var text = try ConfigFile.readText(url)
         for (key, value) in [("model", model), ("model_reasoning_effort", effort)] {
             guard let value else { continue }
             guard value.isEmpty || isSafeIdentifier(value) else { throw AgentConfigError.invalid }
             text = tomlSet(text, key, value.isEmpty ? nil : "\"\(value)\"")
         }
-        try FileManager.default.createDirectory(at: codexDirectory, withIntermediateDirectories: true)
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try ConfigFile.write(Data(text.utf8), to: url, replacing: original, backup: false)
     }
 
     static func codexNotifyLine(executable: String) -> String {
@@ -281,9 +363,17 @@ enum AgentConfig {
         return "[\([executable, AgentEvents.flag, "codex"].map(literal).joined(separator: ", "))]"
     }
 
+    /// The program in our own `notify` line, or nil if it is someone else's.
+    static func notifyExecutable(_ text: String) -> String? {
+        guard let value = tomlGet(text, "notify"), value.contains(AgentEvents.flag),
+              let match = value.range(of: #"[^'"\[]*/AgentNotch(?=['"])"#, options: .regularExpression) else { return nil }
+        return String(value[match])
+    }
+
     static func installingCodexNotify(in text: String, executable: String) throws -> String {
         switch tomlGet(text, "notify") {
-        case let existing? where existing.contains(AgentEvents.flag): return text
+        case let existing? where existing.contains(AgentEvents.flag):
+            return notifyExecutable(text) == executable ? text : tomlSet(text, "notify", codexNotifyLine(executable: executable))
         case .some: throw AgentConfigError.notifyInUse // Codex runs one notify program; keep the user's.
         case nil: return tomlSet(text, "notify", codexNotifyLine(executable: executable))
         }
@@ -291,10 +381,9 @@ enum AgentConfig {
 
     static func installCodexNotify() throws {
         let url = codexDirectory.appendingPathComponent("config.toml")
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let updated = try installingCodexNotify(in: text, executable: Bundle.main.executableURL?.path ?? "AgentNotch")
-        guard updated != text else { return }
-        try FileManager.default.createDirectory(at: codexDirectory, withIntermediateDirectories: true)
-        try updated.write(to: url, atomically: true, encoding: .utf8)
+        let original = try ConfigFile.read(url)
+        let updated = try installingCodexNotify(in: ConfigFile.readText(url), executable: executable)
+        guard Data(updated.utf8) != original else { return }
+        try ConfigFile.write(Data(updated.utf8), to: url, replacing: original, backup: true)
     }
 }

@@ -1,4 +1,41 @@
-# AgentNotch audit — 2026-09-25
+# AgentNotch audit — 2026-12-21
+
+A review of every source file in 0.9.3, before the 1.0.0 redesign. Each finding
+was checked against a measurement, a reproduction, the agents' documentation or
+the code itself, as noted. The first audit, from September, follows below.
+
+| # | Finding in 0.9.3 | How it was checked | In 1.0.0 |
+| --- | --- | --- | --- |
+| B01 | The idle app used about 17% of a core. The robots redrew the whole notch 15 times a second, and a timer re-laid it out every two seconds. | Measured: 1,589 minutes of processor time in 13 days. Profiled. | Animations run in Core Animation, files are watched instead of polled, and nothing is laid out unless its size changes. |
+| B02 | Writing to an agent that had just exited ended AgentNotch (SIGPIPE). | Reproduced with the app's launch sequence. | Such a write fails like any other. Regression test. |
+| B03 | A turn was announced as finished while its background agents were still working. | Code and hook documentation. | `background_tasks` is honoured. Regression test. |
+| B04 | Esc, API errors and closed terminals left a session "working" for up to 30 minutes. | Code and hook documentation: `Stop` doesn't run in those cases. | `Interrupt`, `StopFailure` and `SessionEnd`, only for versions that know them, plus a check that the agent is alive. |
+| B05 | One minute after finishing, a session changed to "waiting for you" and alerted again. | Code and hook documentation. | `idle_prompt` no longer counts as a request. |
+| B06 | Files shared with hooks were rewritten in place. A reader could see half a file, treat it as empty and later announce old work again. Alerts were appended without a lock. | Code. | One lock and one-step replacement. Tested with 200 concurrent updates and a constant reader. |
+| B07 | Dictation deleted everyday words: "este", "um", "em". It was on by default. | Reproduced; a test even expected it. | Hesitations are listed per language. |
+| B08 | An unreadable `config.toml`, session file or chat file was treated as empty and overwritten. | Code. | An error for settings, a `.damaged` copy for our own files. One bad chat no longer loses the rest. |
+| B09 | Saving replaced a symbolic link to a dotfiles folder with a plain file, and changed its permissions. | Reproduced in a test. | Links and permissions are kept. |
+| B10 | The Claude Code effort setting had no effect on current models. | Settings documentation. | Saved for the chosen model in `modelSettings`. |
+| B11 | Agents run by the chat window also ran AgentNotch's terminal hooks, so a request could appear twice. | Code. | Those hooks stay silent inside the chat window. |
+| B12 | Moving the app left hooks pointing at the old place while Settings said "connected". Opened from a disk image, it would connect a path that disappears. | Code. | The path is checked, and a temporary location is refused. |
+| B13 | Codex sessions never opened their tab: Codex reports from a background server without a terminal. | Observed on 8 of 8 sessions. | Found by working folder when exactly one agent matches. |
+| B14 | The three-minute reminder never fired while a status line was refreshing. | Code. | Measured from the change of state. |
+| B15 | Alerts without a visible session left a badge that couldn't be cleared. | Code. | The badge counts what the list shows. |
+| B16 | Chats couldn't be renamed or deleted. Replies showed raw Markdown. The chat window was only in English, and permission prompts only in Spanish. | Code. | Fixed. A script checks that every string is translated. |
+| B17 | Approvals showed raw JSON. | Code. | The command or change first, then every remaining argument by name. |
+| B18 | The app registered itself to open at login on first launch. | Code. | Only when chosen. |
+
+## Not verified
+
+- Opening the exact chat in the Claude desktop app. The link format was read
+  from the installed app and the lookup is tested with made-up files, but no
+  real desktop chat was available to try.
+- Terminals other than Apple's Terminal, and Macs without a notch.
+- Developer ID signing and notarization, which need a paid Apple account.
+
+---
+
+# First audit — 2026-09-25
 
 ## Remediation in 0.2.0
 

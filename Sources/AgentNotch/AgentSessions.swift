@@ -18,6 +18,7 @@ struct SessionActivity: Codable, Equatable, Sendable {
         case "search": return tr("searching %@", detail)
         case "web": return tr("browsing %@", detail)
         case "agent": return tr("delegating: %@", detail)
+        case "background": return detail == "1" ? tr("1 background agent still working") : tr("%@ background agents still working", detail)
         default: return tr("using %@", detail)
         }
     }
@@ -42,7 +43,7 @@ struct TaskSummary: Codable, Equatable, Sendable {
 }
 
 struct AgentSession: Codable, Equatable, Identifiable, Sendable {
-    enum State: String, Codable, Sendable { case idle, working, waiting, done }
+    enum State: String, Codable, Sendable { case idle, working, waiting, done, failed }
 
     var id: String
     var source = "claude"
@@ -67,6 +68,17 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
     var lastTask: TaskSummary?
     /// Terminal app and tab the session runs in, to jump back to it.
     var terminal: TerminalLocation?
+    /// When the state last changed. Unlike `updatedAt`, a status-line refresh
+    /// leaves it alone, so it says how long an agent has been waiting.
+    var stateAt: Int64?
+    /// Agents still running after the main turn ended.
+    var background: Int?
+    /// The question the last reply ended on.
+    var question: String?
+    /// Why the last turn stopped with an error.
+    var failure: String?
+    /// The session was closed; it stays listed only while it has news.
+    var ended: Bool?
 
     var agentName: String { source == "codex" ? "Codex" : "Claude" }
 
@@ -75,8 +87,21 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         case .working: return tr("working")
         case .waiting: return tr("waiting for you")
         case .done: return tr("done")
+        case .failed: return tr("stopped with an error")
         case .idle: return tr("idle")
         }
+    }
+
+    /// Waiting for a decision the agent can't continue without, as opposed to
+    /// a finished reply that ends by asking something.
+    var isBlocked: Bool { state == .waiting && question == nil }
+
+    mutating func enter(_ next: State, at now: Int64) {
+        state = next
+        stateAt = now
+        if next != .working { activity = nil; background = nil }
+        if next != .waiting { question = nil }
+        if next != .failed { failure = nil }
     }
 
     /// Prompt that lets the other agent pick up where this session stopped.
@@ -100,7 +125,7 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "claude"
         project = try c.decodeIfPresent(String.self, forKey: .project) ?? ""
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
-        state = try c.decodeIfPresent(State.self, forKey: .state) ?? .idle
+        state = (try? c.decodeIfPresent(State.self, forKey: .state)) ?? .idle
         activity = try c.decodeIfPresent(SessionActivity.self, forKey: .activity)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         lastPrompt = try c.decodeIfPresent(String.self, forKey: .lastPrompt) ?? ""
@@ -116,6 +141,11 @@ struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         linesRemovedAtStart = try c.decodeIfPresent(Int64.self, forKey: .linesRemovedAtStart)
         lastTask = try c.decodeIfPresent(TaskSummary.self, forKey: .lastTask)
         terminal = try c.decodeIfPresent(TerminalLocation.self, forKey: .terminal)
+        stateAt = try c.decodeIfPresent(Int64.self, forKey: .stateAt)
+        background = try c.decodeIfPresent(Int.self, forKey: .background)
+        question = try c.decodeIfPresent(String.self, forKey: .question)
+        failure = try c.decodeIfPresent(String.self, forKey: .failure)
+        ended = try c.decodeIfPresent(Bool.self, forKey: .ended)
     }
 }
 
@@ -126,6 +156,7 @@ enum AgentSessions {
     static let promptLimit = 1200
     static let detailLimit = 48
     static let expiryMs: Int64 = 12 * 60 * 60 * 1000
+    static let endedExpiryMs: Int64 = 60 * 60 * 1000
 
     static func truncate(_ text: String, _ limit: Int) -> String {
         guard text.count > limit else { return text }
@@ -165,6 +196,13 @@ enum AgentSessions {
         return SessionActivity(kind: kind, detail: truncate(detail, detailLimit))
     }
 
+    /// Agents the session is still waiting on when its main turn ends. A dev
+    /// server or a log monitor can run forever, so those don't count.
+    static func backgroundAgents(_ payload: [String: Any]) -> Int {
+        (payload["background_tasks"] as? [[String: Any]] ?? [])
+            .filter { !["shell", "monitor"].contains($0["type"] as? String ?? "") }.count
+    }
+
     /// Applies a Claude Code hook payload; returns the finished task when the
     /// payload ends a main-agent turn.
     @discardableResult
@@ -172,36 +210,73 @@ enum AgentSessions {
         let text = { (key: String) in payload[key] as? String ?? "" }
         let id = text("session_id")
         guard !id.isEmpty else { return nil }
+        let event = text("hook_event_name")
+        if event == "SessionEnd", sessions[id] == nil { return nil }
         var session = sessions[id] ?? AgentSession(id: id, now: now)
         defer { sessions[id] = session }
         if !text("cwd").isEmpty {
             session.cwd = text("cwd")
             session.project = AgentEvents.projectName(session.cwd)
         }
-        session.updatedAt = now
-        switch text("hook_event_name") {
+        session.updatedAt = max(session.updatedAt, now)
+        // Hooks run as separate processes and may land out of order. A slow
+        // tool call must not put a finished session back to work.
+        guard now >= (session.stateAt ?? 0) else { return nil }
+        let fromSubagent = payload["agent_id"] != nil
+        switch event {
         case "UserPromptSubmit":
-            session.state = .working
+            session.ended = nil
+            // A background agent reporting back continues the same task.
+            let continues = session.state == .working && (session.background ?? 0) > 0
+            session.enter(.working, at: now)
+            session.background = nil
+            session.activity = SessionActivity(kind: "thinking", detail: "")
+            guard !continues else { break }
             session.lastPrompt = truncate(text("prompt").trimmingCharacters(in: .whitespacesAndNewlines), promptLimit)
             session.startedAt = now
-            session.activity = SessionActivity(kind: "thinking", detail: "")
             session.costAtStart = session.costUsd
             session.linesAddedAtStart = session.linesAdded
             session.linesRemovedAtStart = session.linesRemoved
         case "PreToolUse":
-            session.state = .working
+            if fromSubagent, session.state != .working { break }
+            session.ended = nil
+            let waitingOn = session.background
+            session.enter(.working, at: now)
+            session.background = waitingOn
             session.activity = activity(tool: text("tool_name"), input: payload["tool_input"] as? [String: Any] ?? [:])
         case "Notification":
-            if ["permission_prompt", "idle_prompt", "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog"]
-                .contains(text("notification_type")) {
-                session.state = .waiting
+            switch text("notification_type") {
+            case "permission_prompt", "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog":
+                session.enter(.waiting, at: now)
+            case "idle_prompt":
+                // Sent a minute after every reply nobody answered. It is not a
+                // new reason to interrupt; it only reveals a missed ending.
+                if session.state == .working { session.enter(.idle, at: now) }
+            default: break
             }
-        case "Stop" where payload["agent_id"] == nil:
-            session.state = .done
-            session.completedAt = now
-            session.activity = nil
-            session.lastMessage = truncate(text("last_assistant_message").trimmingCharacters(in: .whitespacesAndNewlines), messageLimit)
+        case "Interrupt":
+            session.enter(.idle, at: now)
+        case "StopFailure":
+            session.enter(.failed, at: now)
+            session.failure = truncate(AgentText.plain(text("last_assistant_message").isEmpty ? text("error") : text("last_assistant_message")), 200)
+        case "SessionEnd":
+            if session.state == .working || session.isBlocked { session.enter(.idle, at: now) }
+            session.ended = true
+        case "Stop" where !fromSubagent:
+            let reply = text("last_assistant_message").trimmingCharacters(in: .whitespacesAndNewlines)
+            session.lastMessage = truncate(reply, messageLimit)
             if session.model == nil, let model = payload["model"] as? String { session.model = model }
+            let running = backgroundAgents(payload)
+            if running > 0 {
+                session.enter(.working, at: now)
+                session.background = running
+                session.activity = SessionActivity(kind: "background", detail: String(running))
+                break
+            }
+            let question = AgentText.trailingQuestion(reply)
+            session.enter(question == nil ? .done : .waiting, at: now)
+            session.question = question
+            session.completedAt = now
             var cost: Double?
             if let now = session.costUsd { cost = session.costAtStart.map { max(0, now - $0) } ?? now }
             let task = TaskSummary(
@@ -217,25 +292,35 @@ enum AgentSessions {
         return nil
     }
 
+    static func codexID(_ payload: [String: Any]) -> String {
+        "codex-" + ((payload["thread-id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "codex")
+    }
+
     @discardableResult
     static func applyCodexNotify(_ sessions: inout Sessions, _ payload: [String: Any], now: Int64) -> TaskSummary? {
-        guard payload["type"] as? String == "agent-turn-complete" else { return nil }
-        let thread = (payload["thread-id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "codex"
-        let id = "codex-\(thread)"
+        let type = payload["type"] as? String
+        guard type == "agent-turn-complete" || type == "approval-requested" else { return nil }
+        let id = codexID(payload)
         var session = sessions[id] ?? AgentSession(id: id, source: "codex", now: now)
-        session.cwd = payload["cwd"] as? String ?? ""
-        session.project = AgentEvents.projectName(session.cwd)
-        session.state = .done
+        defer { sessions[id] = session }
+        if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+            session.cwd = cwd
+            session.project = AgentEvents.projectName(cwd)
+        }
+        session.updatedAt = max(session.updatedAt, now)
+        session.ended = nil
+        guard type == "agent-turn-complete" else { session.enter(.waiting, at: now); return nil }
+        let reply = (payload["last-assistant-message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = AgentText.trailingQuestion(reply)
+        session.enter(question == nil ? .done : .waiting, at: now)
+        session.question = question
         session.completedAt = now
-        session.updatedAt = now
-        session.activity = nil
-        session.lastMessage = truncate((payload["last-assistant-message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), messageLimit)
+        session.lastMessage = truncate(reply, messageLimit)
         if let prompt = (payload["input-messages"] as? [String])?.last {
             session.lastPrompt = truncate(prompt.trimmingCharacters(in: .whitespacesAndNewlines), promptLimit)
         }
         let task = TaskSummary(costUsd: nil, durationSecs: 0, linesAdded: nil, linesRemoved: nil)
         session.lastTask = task
-        sessions[id] = session
         return task
     }
 
@@ -259,7 +344,7 @@ enum AgentSessions {
     }
 
     static func prune(_ sessions: inout Sessions, now: Int64) {
-        sessions = sessions.filter { now - $0.value.updatedAt < expiryMs }
+        sessions = sessions.filter { now - $0.value.updatedAt < ($0.value.ended == true ? endedExpiryMs : expiryMs) }
     }
 
     static func load() -> Sessions {
@@ -272,28 +357,6 @@ enum AgentSessions {
     @discardableResult
     static func update<T>(_ change: (inout Sessions) -> T) throws -> T {
         try LockedFile.update(AppPaths.agentSessions, as: Sessions.self, default: [:], change)
-    }
-}
-
-/// Exclusive-lock read-modify-write of a small JSON file.
-enum LockedFile {
-    static func update<Value: Codable, T>(_ url: URL, as type: Value.Type, default empty: Value,
-                                          _ change: (inout Value) -> T) throws -> T {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(url.path, O_RDWR | O_CREAT, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileLocking) }
-        defer { flock(fd, LOCK_UN) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        let data = try handle.readToEnd() ?? Data()
-        var value = (try? JSONDecoder().decode(Value.self, from: data)) ?? empty
-        let result = change(&value)
-        let encoded = try JSONEncoder().encode(value)
-        guard ftruncate(fd, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        try handle.seek(toOffset: 0)
-        try handle.write(contentsOf: encoded)
-        return result
     }
 }
 
@@ -425,6 +488,25 @@ enum AgentText {
         var result = lines.joined(separator: "\n")
         while result.contains("\n\n\n") { result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension AgentText {
+    /// The question a reply ends on, or nil. Only the last line counts: a
+    /// question in the middle of an explanation is not waiting for anyone.
+    static func trailingQuestion(_ raw: String) -> String? {
+        let lines = raw.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        // An unfinished code block or a closing fence is code, not a question.
+        guard let last = lines.last, !last.hasPrefix("```") else { return nil }
+        guard lines.filter({ $0.hasPrefix("```") }).count.isMultiple(of: 2) else { return nil }
+        var text = plain(last)
+        while let end = text.last, "\"'”’»)*_".contains(end) { text.removeLast() }
+        guard text.hasSuffix("?") || text.hasSuffix("？") else { return nil }
+        for mark in [". ", "! ", "? "] {
+            if let cut = text.dropLast().range(of: mark, options: .backwards) { text = String(text[cut.upperBound...]) }
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "• ").union(.whitespaces))
+        return text.isEmpty ? nil : AgentSessions.truncate(text, 200)
     }
 }
 

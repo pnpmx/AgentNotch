@@ -57,7 +57,7 @@ enum WorkspaceRegressionTests {
             check(WorkspaceProtocol.response(question, source: "codex", allow: true, answers: [:]) == nil, "Question requires an explicit answer")
             let answer = WorkspaceProtocol.response(question, source: "codex", allow: true, answers: ["q": "Unit tests"])!
             check((((answer["result"] as? [String: Any])?["answers"] as? [String: Any])?["q"] as? [String: [String]])?["answers"] == ["Unit tests"], "Codex question answer shape")
-            let huge = WorkspaceApproval(wireID: 1, method: "can_use_tool", title: "Write", input: ["content": String(repeating: "a", count: 70000)], questions: [])
+            let huge = WorkspaceApproval(wireID: 1, method: "can_use_tool", title: "Write", tool: "Write", input: ["content": String(repeating: "a", count: 70000)], questions: [])
             check(WorkspaceProtocol.response(huge, source: "claude", allow: true, answers: [:]) == nil, "Truncated payload cannot be approved")
 
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agentnotch-workspace-test-" + UUID().uuidString)
@@ -66,8 +66,10 @@ enum WorkspaceRegressionTests {
             let storage = directory.appendingPathComponent("workspace.json")
             let workspace = AgentWorkspace(storage: storage)
             let general = workspace.create(source: "codex")
+            check(workspace.create(source: "claude").id == general.id && general.record.source == "claude", "An empty chat is reused, not piled up")
+            general.record.source = "codex"; general.record.draft = "Started"
             let another = workspace.create(source: "claude")
-            check(general.record.isGeneralChat == true && general.record.locationLabel == "General chat", "New chat needs no project")
+            check(general.record.isGeneralChat == true && general.record.locationLabel == tr("No project"), "New chat needs no project")
             check(general.record.cwd != another.record.cwd, "General chats have independent workspaces")
             check(!FileManager.default.fileExists(atPath: general.record.cwd), "An unsent chat does not create a directory")
             try general.prepareDirectory()
@@ -172,7 +174,7 @@ enum WorkspaceRegressionTests {
             for _ in 0..<100 where controlled.approvals.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             controlled.interrupt()
             for _ in 0..<100 where controlled.busy { try await Task.sleep(for: .milliseconds(20)) }
-            check(!controlled.busy && controlled.status == "Stopped" && controlled.approvals.isEmpty, "Stop interrupts the owned turn and removes pending approvals")
+            check(!controlled.busy && controlled.status == .stopped && controlled.approvals.isEmpty, "Stop interrupts the owned turn and removes pending approvals")
             controlled.close()
         } catch { failures.append("Workspace: " + error.localizedDescription) }
         print("Workspace and quiet-completion checks: \(failures.isEmpty ? "passed" : "failed")")
