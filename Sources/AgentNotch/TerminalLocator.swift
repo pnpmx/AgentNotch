@@ -90,49 +90,55 @@ enum TerminalLocator {
         tty.range(of: #"^/dev/ttys?[0-9]+$"#, options: .regularExpression) != nil
     }
 
-    /// AppleScript that selects the tab owning `tty`, for terminals that
-    /// support it. Nil for other terminals.
-    static func selectTabScript(bundleID: String, tty: String) -> String? {
+    /// AppleScript that runs `action` on the tab (`t`, in window `w`) owning
+    /// `tty`. Nil for terminals without tab scripting. A window without tabs,
+    /// such as Terminal's settings, is skipped: it must not hide the rest.
+    private static func tabScript(bundleID: String, tty: String, terminal: String, iterm: String, otherwise: String) -> String? {
         guard isValidTTY(tty) else { return nil }
         switch bundleID {
         case "com.apple.Terminal":
             return """
             tell application id "com.apple.Terminal"
                 repeat with w in windows
-                    repeat with t in tabs of w
-                        if tty of t is "\(tty)" then
-                            set selected of t to true
-                            set index of w to 1
-                            activate
-                            return true
-                        end if
-                    end repeat
+                    try
+                        repeat with t in tabs of w
+                            if tty of t is "\(tty)" then
+                                \(terminal)
+                            end if
+                        end repeat
+                    end try
                 end repeat
             end tell
-            return false
+            return \(otherwise)
             """
         case "com.googlecode.iterm2":
             return """
             tell application id "com.googlecode.iterm2"
                 repeat with w in windows
-                    repeat with t in tabs of w
-                        repeat with s in sessions of t
-                            if tty of s is "\(tty)" then
-                                select w
-                                select t
-                                select s
-                                activate
-                                return true
-                            end if
+                    try
+                        repeat with t in tabs of w
+                            repeat with s in sessions of t
+                                if tty of s is "\(tty)" then
+                                    \(iterm)
+                                end if
+                            end repeat
                         end repeat
-                    end repeat
+                    end try
                 end repeat
             end tell
-            return false
+            return \(otherwise)
             """
-        default:
-            return nil
+        default: return nil
         }
+    }
+
+    static func selectTabScript(bundleID: String, tty: String) -> String? {
+        tabScript(bundleID: bundleID, tty: tty, terminal: "set selected of t to true\nset index of w to 1\nactivate\nreturn true",
+                  iterm: "select w\nselect t\nselect s\nactivate\nreturn true", otherwise: "false")
+    }
+
+    static func readTabScript(bundleID: String, tty: String) -> String? {
+        tabScript(bundleID: bundleID, tty: tty, terminal: "return history of t", iterm: "return contents of s", otherwise: "\"\"")
     }
 
     enum JumpResult { case tab, chat, app, unavailable }
@@ -142,15 +148,39 @@ enum TerminalLocator {
     @MainActor
     static func jump(to session: AgentSession) -> JumpResult {
         var location = session.terminal
-        if session.source == "codex", location?.tty == nil,
-           let agent = AgentPresence.current().only(source: "codex", cwd: session.cwd) {
-            location = TerminalLocation(bundleID: location?.bundleID, tty: agent.tty, pid: agent.pid)
+        if session.source == "codex", location?.tty == nil, let tty = codexTab(session) {
+            location = TerminalLocation(bundleID: location?.bundleID, tty: tty)
         }
         if session.source == "claude", location?.tty == nil,
            let link = DesktopChats.chatID(session: session.id).flatMap(DesktopChats.link), NSWorkspace.shared.open(link) {
             return .chat
         }
         return location.map(jump) ?? .unavailable
+    }
+
+    /// Finds the tab of a Codex session, which can't name it itself. The folder
+    /// settles it when only one Codex works there. Otherwise the session's last
+    /// reply is on screen in its own tab and in no other.
+    @MainActor
+    static func codexTab(_ session: AgentSession) -> String? {
+        let presence = AgentPresence.current()
+        if let agent = presence.only(source: "codex", cwd: session.cwd) { return agent.tty }
+        guard let bundleID = session.terminal?.bundleID else { return nil }
+        let tabs = presence.instances.filter { $0.source == "codex" && $0.cwd == session.cwd }.compactMap(\.tty).compactMap { tty in
+            readTabScript(bundleID: bundleID, tty: tty).flatMap { NSAppleScript(source: $0)?.executeAndReturnError(nil).stringValue }.map { (tty: tty, text: $0) }
+        }
+        // The reply scrolls away once the next turn begins; the prompt is there.
+        return match(session.lastMessage, in: tabs) ?? match(session.lastPrompt, in: tabs)
+    }
+
+    /// The only tab showing the end of a reply. Terminals wrap and indent, and
+    /// agents draw Markdown, so only letters and digits are compared.
+    static func match(_ reply: String, in tabs: [(tty: String, text: String)]) -> String? {
+        func letters(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
+        let end = String(letters(reply).suffix(48))
+        guard end.count >= 12 else { return nil }
+        let found = tabs.filter { letters($0.text).contains(end) }
+        return found.count == 1 ? found[0].tty : nil
     }
 
     @MainActor

@@ -208,6 +208,14 @@ enum StatusRegressionTests {
         check(DesktopChats.chatID(session: "cli-1", in: root) == "local_abc-1" && DesktopChats.chatID(session: "cli-2", in: root) == nil, "Desktop chat found by session")
         check(DesktopChats.link("local_abc-1")?.absoluteString == "claude://code/continue?session=local_abc-1" && DesktopChats.link("x&y") == nil, "Desktop link")
 
+        // Several Codex sessions in one folder: the reply tells them apart.
+        let reply = "I moved the plan table above the questions, and **checked it** on a phone-sized screen."
+        let wrapped = "› fix it\n\n• I moved the plan table above the ques-\n  tions, and checked it on a phone-\n    sized screen.\n"
+        check(TerminalLocator.match(reply, in: [("a", "nothing here"), ("b", wrapped)]) == "b", "Reply found in its tab, wrapped or not")
+        check(TerminalLocator.match(reply, in: [("a", wrapped), ("b", wrapped)]) == nil, "Two matches are not a match")
+        check(TerminalLocator.match("OK.", in: [("a", "OK.")]) == nil, "A short reply proves nothing")
+        check(TerminalLocator.readTabScript(bundleID: "com.apple.Terminal", tty: "x\" then") == nil, "Only a real tab is read")
+
         // Writing to an agent that already exited used to end the app.
         let process = WorkspaceProcess()
         var exited = false

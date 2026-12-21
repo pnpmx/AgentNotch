@@ -234,6 +234,15 @@ if CommandLine.arguments.contains("--agent-presence") {
     for source in ["claude", "codex"] { print("\(source)=\(presence.instances.filter { $0.source == source }.count)") }
     exit(0)
 }
+// Which tab "Open" would choose for each Codex session, without opening it.
+if CommandLine.arguments.contains("--find-codex-tabs") {
+    MainActor.assumeIsolated {
+        for session in AgentSessions.load().values.sorted(by: { $0.updatedAt > $1.updatedAt }) where session.source == "codex" {
+            print("\(session.id.prefix(20)) \(session.terminal?.tty ?? TerminalLocator.codexTab(session) ?? "not open")")
+        }
+    }
+    exit(0)
+}
 if CommandLine.arguments.contains("--accessibility-status") {
     print(AXIsProcessTrusted() ? "trusted" : "not-trusted")
     exit(0)

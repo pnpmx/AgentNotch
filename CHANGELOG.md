@@ -23,8 +23,8 @@ A new interface, and an audit of the whole app. The findings are in
 - Pressing Esc, an API error or a closed terminal no longer leave an agent
   "working". Claude Code 2.1.335 or later; press **Update** once.
 - A finished task isn't announced a second time a minute later.
-- Codex sessions open their own terminal tab, and Claude desktop chats open in
-  the desktop app.
+- Codex sessions open their own terminal tab, even when several run in the same
+  folder. Claude desktop chats open in the desktop app.
 
 **Requests you can read**
 
@@ -44,6 +44,7 @@ A new interface, and an audit of the whole app. The findings are in
 - Could quit without warning when an agent closed while it was being written to.
 - Dictation removed real words as if they were hesitations: "este" in Spanish,
   "um" and "em" in Portuguese, "um" in German.
+- Opening a session's tab failed when Terminal's settings window was open.
 - Hooks running at the same time could lose alerts, and a file read at the
   wrong moment could look empty.
 - Claude Code's default effort was saved where current models ignore it.

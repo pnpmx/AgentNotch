@@ -25,6 +25,9 @@ does not establish that microphone capture, permissions or pasting work safely.
   `~/Library/Application Support/AgentNotch`, readable only by their owner. File
   contents are never kept. Sessions expire after 12 hours. None of this, nor
   account settings, screenshots or signing material, may be committed.
+- Opening a Codex session when several run in the same folder reads the text of
+  those terminal tabs, to find the one showing the session's last reply. It
+  happens only on that click, only in tabs that run Codex, and nothing is kept.
 - Links in a reply open only if they are `http` or `https`.
 - Terminal-hook approval/question inputs are held in memory, not written to session history.
   An owner-only Unix socket in a private directory accepts only same-user peers.

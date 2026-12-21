@@ -18,12 +18,13 @@ the code itself, as noted. The first audit, from September, follows below.
 | B10 | The Claude Code effort setting had no effect on current models. | Settings documentation. | Saved for the chosen model in `modelSettings`. |
 | B11 | Agents run by the chat window also ran AgentNotch's terminal hooks, so a request could appear twice. | Code. | Those hooks stay silent inside the chat window. |
 | B12 | Moving the app left hooks pointing at the old place while Settings said "connected". Opened from a disk image, it would connect a path that disappears. | Code. | The path is checked, and a temporary location is refused. |
-| B13 | Codex sessions never opened their tab: Codex reports from a background server without a terminal. | Observed on 8 of 8 sessions. | Found by working folder when exactly one agent matches. |
+| B13 | Codex sessions never opened their tab: Codex reports from a background server without a terminal. | Observed on 8 of 8 sessions. | Found by working folder, or by the last reply on screen when several share one. Checked against three real sessions in one folder. One that has moved on to a new turn may not be found until it ends; its app opens instead. |
 | B14 | The three-minute reminder never fired while a status line was refreshing. | Code. | Measured from the change of state. |
 | B15 | Alerts without a visible session left a badge that couldn't be cleared. | Code. | The badge counts what the list shows. |
 | B16 | Chats couldn't be renamed or deleted. Replies showed raw Markdown. The chat window was only in English, and permission prompts only in Spanish. | Code. | Fixed. A script checks that every string is translated. |
 | B17 | Approvals showed raw JSON. | Code. | The command or change first, then every remaining argument by name. |
 | B18 | The app registered itself to open at login on first launch. | Code. | Only when chosen. |
+| B19 | Opening a tab failed whenever Terminal had a window without tabs, such as its settings, in front of the right one. | Reproduced on a real desktop. | Such windows are skipped. |
 
 ## Not verified
 
