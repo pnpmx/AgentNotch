@@ -69,7 +69,7 @@ enum AgentConfig {
             path = String(path.dropFirst().dropLast())
             if quote == "'" { path = path.replacingOccurrences(of: "'\\''", with: "'") }
         }
-        guard !path.contains("\n"), path == "AgentNotch" || path.hasSuffix("/AgentNotch") else { return nil }
+        guard !path.contains("\n"), path == executable || path == "AgentNotch" || path.hasSuffix("/AgentNotch") else { return nil }
         return path
     }
 

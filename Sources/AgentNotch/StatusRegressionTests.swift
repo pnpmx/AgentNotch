@@ -191,6 +191,7 @@ enum StatusRegressionTests {
         check(AgentConfig.claudeConfiguration(at: link, version: [2, 1, 353], exists: { _ in true }).hooksOutdated, "…and is offered the update later")
         check(AgentConfig.parseVersion("2.1.353 (Claude Code)") == [2, 1, 353] && AgentConfig.parseVersion("oops") == nil, "Version")
         check(AgentConfig.ownedExecutable("say done # --agent-event claude", flag: "--agent-event", source: "claude") == nil, "Someone else's command is never ours")
+        check(AgentConfig.ownedExecutable(AgentConfig.hookCommand(source: "claude"), flag: "--agent-event", source: "claude") == AgentConfig.executable, "Our own always is, whatever the program is called")
         let toml = directory.appendingPathComponent("config.toml")
         try Data([0xFF, 0xFE, 0x00]).write(to: toml)
         check((try? ConfigFile.readText(toml)) == nil, "An unreadable file is an error, not an empty one")

@@ -124,7 +124,8 @@ enum WorkspaceRegressionTests {
             try transport.launch(executable: URL(fileURLWithPath: "/usr/bin/python3"), cwd: directory.path, arguments: ["-c", fixture])
             let prompt = "Literal $(touch NEVER) `echo nope`\nUnicode café 🟢"
             transport.send(["text": prompt])
-            for _ in 0..<20 where received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            // Up to several seconds: a busy machine takes a while to start Python.
+            for _ in 0..<400 where received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             check(!received.isEmpty && !exited, "Output streams before child exit")
             for _ in 0..<100 where !exited { try await Task.sleep(for: .milliseconds(30)) }
             check(exited, "Child exit is delivered")
